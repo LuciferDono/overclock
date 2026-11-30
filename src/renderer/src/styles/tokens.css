@@ -1,0 +1,167 @@
+/* Overclock design tokens. The one source of truth for space, type, shape, colour and motion.
+   Accent: "signal", a saturated orange (more orange than coral). It marks primary actions,
+   current selection and live signal only. Warn is pushed to yellow-amber so it never reads as accent. */
+
+:root {
+  /* Space: 4px grid */
+  --s-0: 2px;
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+  --s-16: 64px;
+
+  /* Type: 1.125-ish product scale, fixed rem-free px for a desktop window */
+  --font-sans: 'Instrument Sans Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --text-2xs: 10.5px;
+  --text-xs: 11.5px;
+  --text-sm: 12.5px;
+  --text-base: 13.5px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 21px;
+  --text-2xl: 26px;
+  --text-3xl: 32px;
+  --lh-tight: 1.2;
+  --lh-snug: 1.35;
+  --lh-body: 1.5;
+  --w-regular: 420;
+  --w-medium: 520;
+  --w-semibold: 600;
+  --w-bold: 680;
+
+  /* Shape: three radii */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-1: 120ms;
+  --dur-2: 180ms;
+  --dur-3: 260ms;
+  --press: 0.97;
+
+  /* Layout */
+  --titlebar-h: 40px;
+  --titlebar-controls-w: 140px;
+  --sidebar-w: 220px;
+  --dock-h: 36px;
+
+  /* Hue anchors */
+  --h-neutral: 262;
+  --h-accent: 48;
+}
+
+/* ---------------------------------------------------------------- dark ---- */
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: oklch(0.158 0.006 var(--h-neutral));
+  --bg-sunken: oklch(0.137 0.006 var(--h-neutral));
+  --surface: oklch(0.192 0.007 var(--h-neutral));
+  --surface-2: oklch(0.222 0.008 var(--h-neutral));
+  --surface-3: oklch(0.26 0.009 var(--h-neutral));
+  --border: oklch(0.275 0.008 var(--h-neutral));
+  --border-strong: oklch(0.355 0.01 var(--h-neutral));
+  --fg: oklch(0.965 0.004 var(--h-neutral));
+  --fg-muted: oklch(0.76 0.01 var(--h-neutral));
+  --fg-subtle: oklch(0.64 0.012 var(--h-neutral));
+  --fg-faint: oklch(0.5 0.012 var(--h-neutral));
+
+  --accent: oklch(0.72 0.19 var(--h-accent));
+  --accent-hover: oklch(0.76 0.18 var(--h-accent));
+  --accent-press: oklch(0.67 0.19 var(--h-accent));
+  --accent-ink: oklch(0.18 0.04 var(--h-accent));
+  --accent-text: oklch(0.77 0.17 var(--h-accent));
+  --accent-soft: oklch(0.72 0.19 var(--h-accent) / 0.14);
+  --accent-line: oklch(0.72 0.19 var(--h-accent) / 0.45);
+  --ring: oklch(0.83 0.13 62);
+
+  --ok: oklch(0.76 0.15 158);
+  --warn: oklch(0.85 0.155 84);
+  --danger: oklch(0.66 0.22 20);
+  --info: oklch(0.74 0.13 238);
+  --ok-soft: oklch(0.76 0.15 158 / 0.13);
+  --warn-soft: oklch(0.85 0.155 84 / 0.12);
+  --warn-surface: oklch(0.235 0.022 84);
+  --warn-line: oklch(0.85 0.155 84 / 0.38);
+  --danger-soft: oklch(0.66 0.22 20 / 0.14);
+  --info-soft: oklch(0.74 0.13 238 / 0.13);
+  --danger-fill: oklch(0.56 0.22 20);
+  --danger-fill-hover: oklch(0.61 0.22 20);
+  --on-danger: oklch(0.99 0.01 20);
+
+  --diff-add-bg: oklch(0.76 0.15 158 / 0.12);
+  --diff-add-fg: oklch(0.86 0.12 158);
+  --diff-del-bg: oklch(0.67 0.21 24 / 0.13);
+  --diff-del-fg: oklch(0.82 0.11 24);
+
+  --scrim: oklch(0.08 0.01 var(--h-neutral) / 0.62);
+  --shadow-1: 0 1px 2px oklch(0 0 0 / 0.35);
+  --shadow-2: 0 6px 16px -4px oklch(0 0 0 / 0.5), 0 2px 4px -1px oklch(0 0 0 / 0.3);
+  --shadow-3: 0 28px 56px -16px oklch(0 0 0 / 0.7), 0 10px 20px -10px oklch(0 0 0 / 0.5);
+  --highlight: inset 0 1px 0 oklch(1 0 0 / 0.045);
+}
+
+/* --------------------------------------------------------------- light ---- */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: oklch(0.982 0.003 var(--h-neutral));
+  --bg-sunken: oklch(0.958 0.004 var(--h-neutral));
+  --surface: oklch(1 0 0);
+  --surface-2: oklch(0.968 0.004 var(--h-neutral));
+  --surface-3: oklch(0.935 0.005 var(--h-neutral));
+  --border: oklch(0.905 0.005 var(--h-neutral));
+  --border-strong: oklch(0.83 0.008 var(--h-neutral));
+  --fg: oklch(0.205 0.012 var(--h-neutral));
+  --fg-muted: oklch(0.42 0.013 var(--h-neutral));
+  --fg-subtle: oklch(0.51 0.013 var(--h-neutral));
+  --fg-faint: oklch(0.64 0.01 var(--h-neutral));
+
+  --accent: oklch(0.72 0.19 var(--h-accent));
+  --accent-hover: oklch(0.69 0.195 var(--h-accent));
+  --accent-press: oklch(0.65 0.19 var(--h-accent));
+  --accent-ink: oklch(0.18 0.04 var(--h-accent));
+  --accent-text: oklch(0.55 0.17 var(--h-accent));
+  --accent-soft: oklch(0.72 0.19 var(--h-accent) / 0.13);
+  --accent-line: oklch(0.62 0.18 var(--h-accent) / 0.5);
+  --ring: oklch(0.5 0.17 var(--h-accent));
+
+  --ok: oklch(0.55 0.14 158);
+  --warn: oklch(0.62 0.15 74);
+  --danger: oklch(0.54 0.21 20);
+  --info: oklch(0.54 0.15 245);
+  --ok-soft: oklch(0.6 0.14 158 / 0.11);
+  --warn-soft: oklch(0.82 0.15 82 / 0.2);
+  --warn-surface: oklch(0.985 0.03 92);
+  --warn-line: oklch(0.78 0.13 82 / 0.75);
+  --danger-soft: oklch(0.6 0.21 20 / 0.1);
+  --info-soft: oklch(0.6 0.15 245 / 0.1);
+  --danger-fill: oklch(0.55 0.22 20);
+  --danger-fill-hover: oklch(0.51 0.22 20);
+  --on-danger: oklch(0.99 0.01 24);
+
+  --diff-add-bg: oklch(0.65 0.14 158 / 0.13);
+  --diff-add-fg: oklch(0.38 0.1 158);
+  --diff-del-bg: oklch(0.65 0.2 25 / 0.11);
+  --diff-del-fg: oklch(0.42 0.15 25);
+
+  --scrim: oklch(0.25 0.01 var(--h-neutral) / 0.36);
+  --shadow-1: 0 1px 2px oklch(0.2 0.02 var(--h-neutral) / 0.08);
+  --shadow-2: 0 6px 16px -4px oklch(0.2 0.02 var(--h-neutral) / 0.12), 0 2px 4px -1px oklch(0.2 0.02 var(--h-neutral) / 0.06);
+  --shadow-3: 0 28px 56px -16px oklch(0.2 0.02 var(--h-neutral) / 0.25), 0 10px 20px -10px oklch(0.2 0.02 var(--h-neutral) / 0.12);
+  --highlight: inset 0 1px 0 oklch(1 0 0 / 0.7);
+}
+
+/* Reduced motion: transforms go, opacity stays. */
+:root[data-reduce-motion='true'] {
+  --press: 1;
+}

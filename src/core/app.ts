@@ -68,7 +68,7 @@ function defaults(): Settings {
       telegram: { enabled: false, token: '', chatId: '' },
     },
     apiWorkers: { enabled: false, apiKey: '', model: DEFAULT_WORKER_MODEL, maxConcurrent: 2, budgetUsd: 5, spentUsd: 0 },
-    appearance: { theme: 'system', reduceMotion: 'system' },
+    appearance: { theme: 'dark', reduceMotion: 'system' },
     onboarded: false,
   };
 }

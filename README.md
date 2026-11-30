@@ -6,6 +6,8 @@ do, split work across worker chats, and ping your phone when something finishes 
 
 It works on every claude.ai plan, including Free (which allows one custom connector, and Overclock is one).
 
+![Overclock: a chat's live timeline with an inline permission prompt](docs/images/app/timeline-approval.png)
+
 ## How it works
 
 ```
@@ -42,6 +44,16 @@ Full walkthrough with screenshots, including getting a free ngrok authtoken: **[
 | Planning | `set_plan` / `update_plan`: a live plan in the app. `write_handoff` / `read_handoff`: continue in a fresh chat with one paste. |
 | Workers | `delegate_task`, `claim_task`, `report_progress`, `submit_result`, `await_results` |
 | Alerts | `notify`: desktop, plus your phone through ntfy or your own Telegram bot |
+
+### The app
+
+Every connected chat gets a live timeline of its tool calls. Permission prompts appear inline where
+Claude is waiting: press **Y** to allow, **A** to allow that kind of action for the rest of the chat, **N** to deny.
+The side panel shows the chat's plan, delegated agents, every file change, and live command output.
+
+| Changes | Agents |
+|---|---|
+| ![Changes panel](docs/images/app/changes.png) | ![Agents board](docs/images/app/agents.png) |
 
 ### Workers
 
