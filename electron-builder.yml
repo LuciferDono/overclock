@@ -1,0 +1,37 @@
+appId: app.overclock.desktop
+productName: Overclock
+copyright: Overclock contributors
+directories:
+  output: dist
+  buildResources: resources
+files:
+  - out/**
+  - package.json
+  - "!**/*.map"
+asarUnpack:
+  - node_modules/@vscode/ripgrep*/**
+extraResources:
+  - from: resources/bin
+    to: bin
+  - from: resources/icon.png
+    to: icon.png
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: resources/icon.png
+  artifactName: Overclock-Setup-${version}-x64.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Overclock
+linux:
+  target: [AppImage, deb]
+  category: Development
+  icon: resources/icon.png
+mac:
+  target: [dmg]
+  category: public.app-category.developer-tools
