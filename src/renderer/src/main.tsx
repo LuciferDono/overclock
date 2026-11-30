@@ -5,6 +5,7 @@ import './styles/base.css';
 import './styles/kit.css';
 import './styles/app.css';
 import './styles/shell.css';
+import './styles/convo.css';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { connect, VIEWS, type View } from './lib/store';

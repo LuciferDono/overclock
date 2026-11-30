@@ -3,31 +3,37 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowDown, Ban, Bell, Check, ChevronRight, CircleAlert, ExternalLink, Hand, History, ListChecks, ShieldCheck,
-  ShieldExclamationPoint, Split, X,
+  ArrowDown, Ban, Bell, Check, ChevronRight, CircleAlert, CloudCheck, ExternalLink, Hand, History, ListChecks,
+  MessageSquareDashed, ShieldCheck, ShieldExclamationPoint, Split, Unplug, X,
 } from 'lucide-react';
-import type { ActivityEntry, Approval, ChatSession, Task, UserStep } from '@core/types';
-import { act, decidedAt, pushToast, setUi, useNow, useStore } from '../lib/store';
+import type { ActivityEntry, Approval, ChatMessage, ChatSession, Task, UserStep } from '@core/types';
+import { act, chatName, decidedAt, pushToast, setUi, useNow, useStore } from '../lib/store';
 import { clock, cx, duration, relTime } from '../lib/format';
 import { ease, fadeFast, listItem, spring, springSnap } from '../lib/motion';
 import { eventKind, isCommandTool, isPathTool, toolIcon, type EventKind } from '../lib/tools';
-import { Badge, Button, CopyButton, Input, MidTruncate, Spinner } from '../ui/kit';
+import { Badge, Button, CopyButton, IconButton, Input, MidTruncate, Spinner } from '../ui/kit';
+import { ChatHeader, Message } from './Conversation';
 import { Diff } from '../ui/Diff';
 import { ApprovalDetail, Countdown, DecisionButtons, KIND, useDecision } from './Approval';
 import { RunnerBadge } from './Workers';
 
 const TURN_GAP_MS = 20_000;
 const WORKING_TAIL_MS = 3_000;
+/** After a user message, keep "working" up this long past the last call while no reply exists. */
+const REPLY_WAIT_MS = 20_000;
+const HINT_AFTER_MS = 60_000;
 
 type Item =
   | { k: 'row'; e: ActivityEntry }
   | { k: 'event'; e: ActivityEntry; kind: EventKind; step?: UserStep; task?: Task }
-  | { k: 'step'; s: UserStep; at: number };
+  | { k: 'step'; s: UserStep; at: number }
+  | { k: 'msg'; m: ChatMessage };
 
-interface Turn { items: Item[]; start: number; end: number; running: boolean; calls: number; edits: number }
+interface Turn { items: Item[]; start: number; end: number; running: boolean; calls: number; edits: number; asked: boolean; replied: boolean; exact: boolean }
 
-const itemTime = (i: Item) => (i.k === 'step' ? i.at : i.e.startedAt);
-const itemEnd = (i: Item) => (i.k === 'step' ? i.at : i.e.endedAt ?? Date.now());
+const itemTime = (i: Item) => (i.k === 'step' ? i.at : i.k === 'msg' ? i.m.at : i.e.startedAt);
+const itemEnd = (i: Item) => (i.k === 'step' ? i.at : i.k === 'msg' ? i.m.at : i.e.endedAt ?? Date.now());
+const itemKey = (i: Item) => (i.k === 'step' ? i.s.id : i.k === 'msg' ? i.m.id : i.e.id);
 
 /** Pair a call with the record it created (closest createdAt to the call, within 15s). */
 function closest<T extends { createdAt: number }>(list: T[], at: number, used: Set<T>): T | undefined {
@@ -40,7 +46,7 @@ function closest<T extends { createdAt: number }>(list: T[], at: number, used: S
   return best;
 }
 
-function buildTurns(entries: ActivityEntry[], steps: UserStep[], tasks: Task[]): Turn[] {
+function buildTurns(entries: ActivityEntry[], steps: UserStep[], tasks: Task[], messages: ChatMessage[]): Turn[] {
   const usedSteps = new Set<UserStep>();
   const usedTasks = new Set<Task>();
   const items: Item[] = entries.map((e) => {
@@ -56,19 +62,30 @@ function buildTurns(entries: ActivityEntry[], steps: UserStep[], tasks: Task[]):
     return { k: 'event', e, kind };
   });
   for (const s of steps) if (!usedSteps.has(s)) items.push({ k: 'step', s, at: s.createdAt });
-  items.sort((a, b) => itemTime(a) - itemTime(b));
+  for (const m of messages) items.push({ k: 'msg', m });
+  // Stable order: on equal times a user message leads and an assistant reply trails.
+  const rank = (i: Item) => (i.k === 'msg' ? (i.m.role === 'user' ? 0 : 2) : 1);
+  items.sort((a, b) => itemTime(a) - itemTime(b) || rank(a) - rank(b));
 
   const turns: Turn[] = [];
   let cur: Turn | null = null;
   for (const it of items) {
     const t = itemTime(it);
-    if (!cur || t - cur.end > TURN_GAP_MS) {
-      cur = { items: [], start: t, end: t, running: false, calls: 0, edits: 0 };
+    const isUser = it.k === 'msg' && it.m.role === 'user';
+    // A user message always opens a turn. Without one, a long gap does (transcript off or older
+    // chats), unless the turn began with a question that is still waiting for its reply.
+    const gapSplit = !!cur && t - cur.end > TURN_GAP_MS && (!cur.asked || cur.replied);
+    if (!cur || isUser || gapSplit) {
+      cur = { items: [], start: t, end: t, running: false, calls: 0, edits: 0, asked: false, replied: false, exact: false };
       turns.push(cur);
     }
     cur.items.push(it);
     cur.end = Math.max(cur.end, itemEnd(it));
-    if (it.k !== 'step') {
+    if (it.k === 'msg') {
+      if (it.m.role === 'user') cur.asked = true;
+      else cur.replied = true;
+      if (it.m.kind === 'exact') cur.exact = true;
+    } else if (it.k !== 'step') {
       cur.calls++;
       if (it.e.state === 'running') cur.running = true;
       if (it.e.stat || ((it.e.tool === 'edit_file' || it.e.tool === 'write_file') && it.e.state === 'ok')) cur.edits++;
@@ -77,17 +94,24 @@ function buildTurns(entries: ActivityEntry[], steps: UserStep[], tasks: Task[]):
   return turns;
 }
 
+const dismissedHints = new Set<string>();
+
 export function Timeline({ chat }: { chat: ChatSession }) {
   const activity = useStore((s) => s.activity);
+  const allMessages = useStore((s) => s.messages);
   const allSteps = useStore((s) => s.steps);
   const allTasks = useStore((s) => s.tasks);
   const approvals = useStore((s) => s.approvals);
+  const transcript = useStore((s) => s.settings.transcript);
   const now = useNow();
 
-  const entries = useMemo(() => activity.filter((e) => e.sessionId === chat.id).sort((a, b) => a.startedAt - b.startedAt), [activity, chat.id]);
-  const steps = useMemo(() => allSteps.filter((s) => s.sessionLabel === chat.label), [allSteps, chat.label]);
-  const tasks = useMemo(() => allTasks.filter((t) => t.createdBy === chat.label), [allTasks, chat.label]);
-  const turns = useMemo(() => buildTurns(entries, steps, tasks), [entries, steps, tasks]);
+  // record_turn is how messages arrive; it is never shown as a tool.
+  const entries = useMemo(() => activity.filter((e) => e.sessionId === chat.id && e.tool !== 'record_turn').sort((a, b) => a.startedAt - b.startedAt), [activity, chat.id]);
+  const messages = useMemo(() => allMessages.filter((m) => m.sessionId === chat.id), [allMessages, chat.id]);
+  // Steps and tasks are joined by label, and saved chats from earlier runs reuse labels: live only.
+  const steps = useMemo(() => (chat.live ? allSteps.filter((s) => s.sessionLabel === chat.label) : []), [allSteps, chat.label, chat.live]);
+  const tasks = useMemo(() => (chat.live ? allTasks.filter((t) => t.createdBy === chat.label) : []), [allTasks, chat.label, chat.live]);
+  const turns = useMemo(() => buildTurns(entries, steps, tasks, messages), [entries, steps, tasks, messages]);
   const byActivity = useMemo(() => {
     const m = new Map<string, Approval>();
     for (const a of approvals) if (a.activityId && (a.state === 'pending' || !m.has(a.activityId) || m.get(a.activityId)!.createdAt < a.createdAt)) m.set(a.activityId, a);
@@ -99,7 +123,7 @@ export function Timeline({ chat }: { chat: ChatSession }) {
   const [follow, setFollow] = useState(true);
   const followRef = useRef(true);
   followRef.current = follow;
-  const lastSig = `${entries.length}:${entries[entries.length - 1]?.state}:${steps.length}:${approvals.filter((a) => a.state === 'pending').length}`;
+  const lastSig = `${entries.length}:${entries[entries.length - 1]?.state}:${messages.length}:${steps.length}:${approvals.filter((a) => a.state === 'pending').length}`;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && followRef.current) el.scrollTop = el.scrollHeight;
@@ -127,9 +151,10 @@ export function Timeline({ chat }: { chat: ChatSession }) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: document.documentElement.dataset.reduceMotion === 'true' ? 'auto' : 'smooth' });
   };
 
-  // ---- ↑/↓ roving focus over row heads ------------------------------------------
+  // ---- Up/Down roving focus over row heads ------------------------------------------
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+    if ((e.target as HTMLElement).closest('input,textarea')) return;
     const heads = [...(scroller.current?.querySelectorAll<HTMLElement>('[data-tl-focus]') ?? [])];
     if (!heads.length) return;
     const i = heads.indexOf(document.activeElement as HTMLElement);
@@ -140,31 +165,60 @@ export function Timeline({ chat }: { chat: ChatSession }) {
   };
 
   const last = turns[turns.length - 1];
-  const working = !!last && (last.running || now - last.end < WORKING_TAIL_MS);
+  const awaitingReply = !!last && last.asked && !last.replied;
+  const working = chat.live && !!last && (last.running || now - last.end < (awaitingReply ? REPLY_WAIT_MS : WORKING_TAIL_MS));
+
+  const [, rerender] = useState(0);
+  const firstCall = entries[0]?.startedAt;
+  const showHint = chat.live && transcript !== 'off' && messages.length === 0 && !!firstCall && now - firstCall > HINT_AFTER_MS && !dismissedHints.has(chat.id);
 
   return (
     <div className="tl-wrap">
+      <ChatHeader chat={chat} />
       <div className="tl-scroll" ref={scroller} onScroll={onScroll} onKeyDown={onKeyDown}>
         <div className="tl">
+          {!chat.live && (
+            <div className="saved-banner" role="note">
+              <Unplug size={14} aria-hidden />
+              <span>This chat is not connected. Open it in claude.ai to continue.</span>
+            </div>
+          )}
+          <AnimatePresence initial={false}>
+            {showHint && (
+              <motion.div key="hint" className="rec-hint" role="note" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={spring}>
+                <div className="rec-hint-inner">
+                  <MessageSquareDashed size={15} aria-hidden />
+                  <span>Claude isn’t recording this conversation. Ask it to “use record_turn” or start a new chat.</span>
+                  <IconButton icon={X} label="Dismiss" size="sm" tooltip={false} onClick={() => { dismissedHints.add(chat.id); rerender((n) => n + 1); }} />
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
           {turns.length === 0 ? (
             <div className="tl-empty">
-              <span className="tl-empty-dot" aria-hidden />
+              <span className="tl-empty-dot" data-live={chat.live || undefined} aria-hidden />
               <div>
-                <div className="tl-empty-title">{chat.label} is connected</div>
-                <div className="tl-empty-body">Tool calls from this chat stream in here as Claude makes them.</div>
+                <div className="tl-empty-title">{chat.live ? `${chatName(chat)} is connected` : 'Nothing was recorded in this chat'}</div>
+                <div className="tl-empty-body">{chat.live ? 'Messages and tool calls from this chat stream in here as Claude works.' : 'Its tool history may have been cleared.'}</div>
               </div>
             </div>
           ) : (
             turns.map((t, ti) => {
-              const finished = ti < turns.length - 1 || (!t.running && now - t.end > TURN_GAP_MS);
+              const finished = (t.calls > 0 || t.replied) && (t.asked ? t.replied && !t.running : ti < turns.length - 1 || (!t.running && now - t.end > TURN_GAP_MS));
               return (
                 <section className="turn" key={t.start} aria-label={`Turn started ${clock(t.start)}`}>
-                  <div className="turn-head"><span className="num">{clock(t.start)}</span>{ti > 0 && <span>· {relTime(t.start, now)}</span>}</div>
+                  <div className="turn-head">
+                    <span className="num">{clock(t.start)}</span>
+                    {ti > 0 && <span>· {relTime(t.start, now)}</span>}
+                    {t.exact && <span className="synced" title="This turn’s text was imported from your claude.ai export."><CloudCheck size={11} aria-hidden /> synced from claude.ai</span>}
+                  </div>
                   <ol className="turn-items">
                     <AnimatePresence initial={false}>
                       {t.items.map((it) => (
-                        <motion.li key={it.k === 'step' ? it.s.id : it.e.id} className="tl-li" {...listItem} layout="position">
-                          {it.k === 'row' ? (
+                        <motion.li key={itemKey(it)} className="tl-li" data-k={it.k === 'msg' ? it.m.role : undefined} {...listItem} layout="position">
+                          {it.k === 'msg' ? (
+                            <Message m={it.m} />
+                          ) : it.k === 'row' ? (
                             <Row e={it.e} approval={byActivity.get(it.e.id)} />
                           ) : it.k === 'event' ? (
                             <EventCard item={it} />
@@ -195,7 +249,7 @@ export function Timeline({ chat }: { chat: ChatSession }) {
             {working && (
               <motion.div className="working" role="status" aria-label="Claude is working" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={fadeFast}>
                 <span className="working-line" aria-hidden />
-                <span className="working-text">Working</span>
+                <span className="working-text">{awaitingReply ? 'Claude is working…' : 'Working'}</span>
               </motion.div>
             )}
           </AnimatePresence>

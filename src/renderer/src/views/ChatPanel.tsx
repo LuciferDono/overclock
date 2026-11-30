@@ -26,10 +26,11 @@ export function ChatPanel({ chat, onClose }: { chat: ChatSession; onClose: () =>
   const activity = useStore((s) => s.activity);
   const allProcs = useStore((s) => s.processes);
 
-  const myPlan = plan && plan.sessionLabel === chat.label ? plan : null;
-  const tasks = useMemo(() => allTasks.filter((t) => t.createdBy === chat.label).sort((a, b) => b.updatedAt - a.updatedAt), [allTasks, chat.label]);
+  // Label joins only hold for live chats (saved chats from earlier runs reuse labels).
+  const myPlan = chat.live && plan && plan.sessionLabel === chat.label ? plan : null;
+  const tasks = useMemo(() => (chat.live ? allTasks.filter((t) => t.createdBy === chat.label).sort((a, b) => b.updatedAt - a.updatedAt) : []), [allTasks, chat.label, chat.live]);
   const edits = useMemo(() => activity.filter((e) => e.sessionId === chat.id && e.diff && e.state === 'ok').sort((a, b) => a.startedAt - b.startedAt), [activity, chat.id]);
-  const procs = useMemo(() => allProcs.filter((p) => p.sessionLabel === chat.label).sort((a, b) => b.startedAt - a.startedAt), [allProcs, chat.label]);
+  const procs = useMemo(() => (chat.live ? allProcs.filter((p) => p.sessionLabel === chat.label).sort((a, b) => b.startedAt - a.startedAt) : []), [allProcs, chat.label, chat.live]);
   const files = useMemo(() => new Set(edits.map((e) => e.summary)).size, [edits]);
 
   const counts: Record<PanelTab, number | null> = {
@@ -100,8 +101,8 @@ function PlanTab({ chat }: { chat: ChatSession }) {
   const plan = useStore((s) => s.plan);
   const handoff = useStore((s) => s.handoff);
   const now = useNow();
-  const mine = plan && plan.sessionLabel === chat.label ? plan : null;
-  const ho = handoff && handoff.sessionLabel === chat.label ? handoff : null;
+  const mine = chat.live && plan && plan.sessionLabel === chat.label ? plan : null;
+  const ho = chat.live && handoff && handoff.sessionLabel === chat.label ? handoff : null;
   const done = mine ? mine.steps.filter((s) => s.state === 'done').length : 0;
   return (
     <div className="pr-plan">

@@ -40,12 +40,19 @@ Full walkthrough with screenshots, including getting a free ngrok authtoken: **[
 | Shell | `run_command`; `start_process`, `process_output` and `stop_process` for servers and watchers. Live output appears in the app's command dock. |
 | Git | `git_status`, `git_diff`, `git_log` |
 | Desktop | `screenshot`, `clipboard_read`, `clipboard_write`, `open_url` |
+| Conversation | `record_turn`: Claude logs your message and a recap of its reply, so chats are saved in the app |
 | You | `request_user_step`: a step only you can do, with the exact command, which you mark done |
 | Planning | `set_plan` / `update_plan`: a live plan in the app. `write_handoff` / `read_handoff`: continue in a fresh chat with one paste. |
 | Workers | `delegate_task`, `claim_task`, `report_progress`, `submit_result`, `await_results` |
 | Alerts | `notify`: desktop, plus your phone through ntfy or your own Telegram bot |
 
 ### The app
+
+Each claude.ai chat that uses Overclock shows up in the app as a saved conversation: your messages,
+every tool call Claude makes (with diffs and output), and a short recap of each reply. Recording is
+cheap: Claude logs a 1-3 sentence recap, not a second copy of its answer. Full replies stay in claude.ai.
+
+![A conversation in Overclock](docs/images/app/conversation.png)
 
 Every connected chat gets a live timeline of its tool calls. Permission prompts appear inline where
 Claude is waiting: press **Y** to allow, **A** to allow that kind of action for the rest of the chat, **N** to deny.

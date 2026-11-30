@@ -449,3 +449,67 @@ export function MidTruncate({ text, className }: { text: string; className?: str
     </Tooltip>
   );
 }
+
+// ---- Menu --------------------------------------------------------------------------
+export interface MenuItem { label: string; icon?: LucideIcon; danger?: boolean; disabled?: boolean; hint?: string; run: () => void }
+/** Popover menu at a viewport point (kebab button or right-click). Arrow keys, Enter, Esc, outside click. */
+export function Menu({ at, items, onClose, label }: { at: { x: number; y: number } | null; items: MenuItem[]; onClose: () => void; label: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  useLayoutEffect(() => {
+    if (!at || !ref.current) return setPos(null);
+    const r = ref.current.getBoundingClientRect();
+    setPos({ x: Math.min(at.x, innerWidth - r.width - 8), y: Math.min(at.y, innerHeight - r.height - 8) });
+    ref.current.querySelector<HTMLElement>('[role=menuitem]:not([disabled])')?.focus();
+  }, [at]);
+  useEffect(() => {
+    if (!at) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const down = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    window.addEventListener('pointerdown', down, true);
+    return () => { window.removeEventListener('pointerdown', down, true); prev?.focus?.({ preventScroll: true }); };
+  }, [at, onClose]);
+  const onKey = (e: React.KeyboardEvent) => {
+    const els = [...(ref.current?.querySelectorAll<HTMLElement>('[role=menuitem]:not([disabled])') ?? [])];
+    const i = els.indexOf(document.activeElement as HTMLElement);
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); els[(i + 1) % els.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); els[(i - 1 + els.length) % els.length]?.focus(); }
+    else if (e.key === 'Tab') onClose();
+  };
+  return createPortal(
+    <AnimatePresence>
+      {at && (
+        <motion.div
+          ref={ref}
+          role="menu"
+          aria-label={label}
+          className="menu"
+          style={{ left: pos?.x ?? at.x, top: pos?.y ?? at.y, visibility: pos ? 'visible' : 'hidden' }}
+          onKeyDown={onKey}
+          initial={{ opacity: 0, scale: 0.97, y: -4 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, transition: fadeFast }}
+          transition={springSnap}
+        >
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              className="menu-item"
+              data-danger={it.danger || undefined}
+              disabled={it.disabled}
+              title={it.hint}
+              onClick={() => { onClose(); it.run(); }}
+            >
+              {it.icon && <it.icon size={14} strokeWidth={2} aria-hidden />}
+              <span>{it.label}</span>
+            </button>
+          ))}
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body,
+  );
+}

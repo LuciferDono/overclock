@@ -3,7 +3,7 @@
 // streaming chunks never re-render the whole tree.
 import { useSyncExternalStore } from 'react';
 import type {
-  ActivityEntry, Approval, ChatSession, CoreEvent, Handoff, OverclockApi, Plan, ProcInfo,
+  ActivityEntry, Approval, ChatMessage, ChatSession, CoreEvent, Handoff, OverclockApi, Plan, ProcInfo,
   PublicSettings, Snapshot, Status, Task, Toast, UserStep,
 } from '@core/types';
 
@@ -26,6 +26,7 @@ export interface UiState {
   newTaskOpen: boolean;
   killConfirmOpen: boolean;
   taskId: string | null;
+  chatSearch: string;
 }
 
 /** Local toasts may carry one action (core toasts never do). */
@@ -37,6 +38,7 @@ export interface State {
   status: Status;
   settings: PublicSettings;
   sessions: ChatSession[];
+  messages: ChatMessage[];
   activity: ActivityEntry[];
   approvals: Approval[];
   steps: UserStep[];
@@ -49,7 +51,8 @@ export interface State {
   ui: UiState;
 }
 
-const ACTIVITY_CAP = 500;
+// ponytail: one flat cap; saved-chat histories loaded on open count toward it. Per-chat caps if it bites.
+const ACTIVITY_CAP = 2000;
 const OUTPUT_CAP = 200_000;
 
 export const api = (): OverclockApi => window.overclock as OverclockApi;
@@ -58,7 +61,7 @@ let state = {
   ready: false,
   bootError: null,
   toasts: [],
-  ui: { view: 'home', chatId: null, panelOpen: true, panelPeek: false, panelTab: 'plan', procId: null, paletteOpen: false, newTaskOpen: false, killConfirmOpen: false, taskId: null },
+  ui: { view: 'home', chatId: null, panelOpen: true, panelPeek: false, panelTab: 'plan', procId: null, paletteOpen: false, newTaskOpen: false, killConfirmOpen: false, taskId: null, chatSearch: '' },
 } as unknown as State;
 
 const listeners = new Set<() => void>();
@@ -166,6 +169,18 @@ function apply(e: CoreEvent) {
     case 'status': return set({ status: e.status });
     case 'settings': return set({ settings: e.settings });
     case 'session': return set({ sessions: upsert(state.sessions, e.session) });
+    case 'session-removed': {
+      const ui = state.ui.chatId === e.id ? { ...state.ui, chatId: null, view: state.ui.view === 'chat' ? ('home' as View) : state.ui.view } : state.ui;
+      return set({
+        sessions: state.sessions.filter((s) => s.id !== e.id),
+        messages: state.messages.filter((m) => m.sessionId !== e.id),
+        activity: state.activity.filter((a) => a.sessionId !== e.id),
+        ui,
+      });
+    }
+    case 'message': return set({ messages: upsert(state.messages, e.message) });
+    case 'chat-messages':
+      return set({ messages: [...state.messages.filter((m) => m.sessionId !== e.sessionId), ...e.messages] });
     case 'activity': {
       const list = upsert(state.activity, e.entry);
       return set({ activity: list.length > ACTIVITY_CAP ? list.slice(-ACTIVITY_CAP) : list });
@@ -183,11 +198,27 @@ function apply(e: CoreEvent) {
   }
 }
 
-/** Open a chat's timeline. */
-export const openChat = (chatId: string) => setUi({ view: 'chat', chatId });
+/** Open a chat's timeline; saved chats load their tool history from disk on first open. */
+const historyLoaded = new Set<string>();
+export function openChat(chatId: string) {
+  setUi({ view: 'chat', chatId });
+  void loadHistory(chatId);
+}
+async function loadHistory(chatId: string) {
+  if (historyLoaded.has(chatId) || state.activity.some((a) => a.sessionId === chatId)) return;
+  historyLoaded.add(chatId);
+  const rows = await act((a) => a.chatActivity(chatId));
+  if (!rows?.length) return;
+  const have = new Set(state.activity.map((a) => a.id));
+  const merged = [...state.activity, ...rows.filter((r) => !have.has(r.id))].sort((a, b) => a.startedAt - b.startedAt);
+  set({ activity: merged.length > ACTIVITY_CAP ? merged.slice(-ACTIVITY_CAP) : merged });
+}
+
+/** Display name of a chat: Claude's title when set, otherwise the label. */
+export const chatName = (c: ChatSession) => c.title?.trim() || c.label;
 
 function initialUi(snap: Snapshot, view?: View): UiState {
-  const recent = [...snap.sessions].sort((a, b) => b.lastSeenAt - a.lastSeenAt)[0];
+  const recent = [...snap.sessions].sort((a, b) => Number(b.live) - Number(a.live) || b.lastSeenAt - a.lastSeenAt)[0];
   const v = view ?? (recent ? 'chat' : 'home');
   return { ...state.ui, view: v === 'chat' && !recent ? 'home' : v, chatId: recent?.id ?? null };
 }
@@ -219,6 +250,7 @@ export async function connect(initialView?: View) {
   live = true;
   early.forEach(apply);
   early = [];
+  if (state.ui.chatId) void loadHistory(state.ui.chatId);
 }
 
 // ---- shared clock ---------------------------------------------------------

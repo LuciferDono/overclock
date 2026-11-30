@@ -3,26 +3,24 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowDown, ChevronsUpDown, Command, FolderGit2, PanelRightClose, PanelRightOpen, Power, Settings, Square,
-  SquareTerminal, Users, type LucideIcon,
+  ArrowDown, ChevronsUpDown, Command, Ellipsis, FolderGit2, Power, Search, Settings, Square,
+  SquareTerminal, Users, X, type LucideIcon,
 } from 'lucide-react';
-import type { ChatSession, ProcInfo } from '@core/types';
-import { act, getState, openChat, setUi, useNow, useProcessOutput, useStore, type View } from '../lib/store';
+import type { ChatMessage, ChatSession, ProcInfo } from '@core/types';
+import { act, chatName, getState, openChat, setUi, useNow, useProcessOutput, useStore, type View } from '../lib/store';
+import { ChatMenu, RenameInput } from './ChatActions';
 import { connection } from '../lib/derive';
 import { duration, modKey, relTime, stripAnsi } from '../lib/format';
 import { fadeFast, spring } from '../lib/motion';
-import { Badge, Button, EmptyState, IconButton, Kbd, StatusDot, Tooltip } from '../ui/kit';
+import { Badge, Button, EmptyState, Kbd, StatusDot, Tooltip } from '../ui/kit';
 import { ConfirmDialog } from '../ui/overlay';
 
 // ---- Top bar ---------------------------------------------------------------------
 const TITLES: Record<View, string> = { home: 'Connection', chat: '', agents: 'Agents', processes: 'Processes', projects: 'Projects', settings: 'Settings' };
 
-export function TopBar({ panelShown, onTogglePanel }: { panelShown: boolean; onTogglePanel: () => void }) {
+export function TopBar() {
   const view = useStore((s) => s.ui.view);
-  const chatId = useStore((s) => s.ui.chatId);
-  const sessions = useStore((s) => s.sessions);
-  const multi = useStore((s) => s.settings.accounts.length > 1);
-  const chat = sessions.find((c) => c.id === chatId);
+  const project = useStore((s) => s.settings.projects.find((p) => p.id === s.settings.activeProjectId));
   return (
     <header className="topbar">
       <div className="brand">
@@ -31,15 +29,8 @@ export function TopBar({ panelShown, onTogglePanel }: { panelShown: boolean; onT
       </div>
       <div className="topbar-row">
         <div className="topbar-title">
-          {view === 'chat' && chat ? (
-            <>
-              <span className="topbar-chat">{chat.label}</span>
-              {multi && !chat.label.startsWith(chat.accountLabel) && <span className="acct-chip">{chat.accountLabel}</span>}
-              <span className="topbar-sub num">{chat.calls} calls</span>
-            </>
-          ) : (
-            <span className="topbar-chat">{TITLES[view]}</span>
-          )}
+          <span className="topbar-chat">{view === 'chat' ? project?.name ?? '' : TITLES[view]}</span>
+          {view === 'chat' && project && <span className="topbar-sub mono">{project.root}</span>}
         </div>
         <div className="topbar-spacer" />
         <button type="button" className="palette-trigger no-drag" onClick={() => setUi({ paletteOpen: true })} aria-label="Open command palette">
@@ -48,9 +39,6 @@ export function TopBar({ panelShown, onTogglePanel }: { panelShown: boolean; onT
           <Kbd>{modKey}</Kbd>
           <Kbd>K</Kbd>
         </button>
-        {view === 'chat' && chat && (
-          <IconButton icon={panelShown ? PanelRightClose : PanelRightOpen} label={`${panelShown ? 'Hide' : 'Show'} details (${modKey}+\\)`} onClick={onTogglePanel} className="no-drag" />
-        )}
       </div>
       <div className="titlebar-controls-space" aria-hidden />
     </header>
@@ -80,23 +68,58 @@ const NAV: { view: View; label: string; icon: LucideIcon }[] = [
 export function Sidebar() {
   const ui = useStore((s) => s.ui);
   const sessions = useStore((s) => s.sessions);
+  const messages = useStore((s) => s.messages);
   const activity = useStore((s) => s.activity);
   const approvals = useStore((s) => s.approvals);
   const tasks = useStore((s) => s.tasks);
   const processes = useStore((s) => s.processes);
   const multi = useStore((s) => s.settings.accounts.length > 1);
+  const now = useNow();
+  const q = ui.chatSearch.trim().toLowerCase();
 
-  const chats = useMemo(() => [...sessions].sort((a, b) => b.createdAt - a.createdAt), [sessions]);
   const running = useMemo(() => new Set(activity.filter((e) => e.state === 'running' && e.sessionId).map((e) => e.sessionId!)), [activity]);
   const waiting = useMemo(() => {
     const m = new Map<string, number>();
     for (const a of approvals) if (a.state === 'pending' && a.sessionId) m.set(a.sessionId, (m.get(a.sessionId) ?? 0) + 1);
     return m;
   }, [approvals]);
+  const lastMsg = useMemo(() => {
+    const m = new Map<string, ChatMessage>();
+    for (const x of messages) if (!m.has(x.sessionId) || m.get(x.sessionId)!.at < x.at) m.set(x.sessionId, x);
+    return m;
+  }, [messages]);
+  const groups = useMemo(() => {
+    const hit = (c: ChatSession) => {
+      if (!q) return true;
+      if (chatName(c).toLowerCase().includes(q) || c.label.toLowerCase().includes(q)) return true;
+      return messages.some((m) => m.sessionId === c.id && m.text.toLowerCase().includes(q));
+    };
+    const list = sessions.filter(hit);
+    const liveChats = list.filter((c) => c.live).sort((a, b) => b.createdAt - a.createdAt);
+    const saved = list.filter((c) => !c.live).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+    const day = new Date(now);
+    day.setHours(0, 0, 0, 0);
+    const today = day.getTime();
+    const yesterday = today - 86_400_000;
+    return {
+      live: liveChats,
+      earlier: [
+        { label: 'Today', items: saved.filter((c) => c.lastSeenAt >= today) },
+        { label: 'Yesterday', items: saved.filter((c) => c.lastSeenAt >= yesterday && c.lastSeenAt < today) },
+        { label: 'Older', items: saved.filter((c) => c.lastSeenAt < yesterday) },
+      ].filter((g) => g.items.length),
+      total: list.length,
+    };
+  }, [sessions, messages, q, Math.floor(now / 60_000)]); // eslint-disable-line react-hooks/exhaustive-deps
   const counts: Partial<Record<View, number>> = {
     agents: tasks.filter((t) => t.state === 'running').length,
     processes: processes.filter((p) => p.state === 'running').length,
   };
+  const row = (c: ChatSession) => (
+    <motion.li key={c.id} layout="position" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
+      <ChatRow c={c} on={ui.view === 'chat' && ui.chatId === c.id} busy={running.has(c.id)} waiting={waiting.get(c.id) ?? 0} multi={multi} last={lastMsg.get(c.id)} />
+    </motion.li>
+  );
 
   return (
     <nav className="sidebar" aria-label="Main">
@@ -105,22 +128,36 @@ export function Sidebar() {
       <div className="side-sec">
         <div className="side-head">
           <span>Chats</span>
-          {chats.length > 0 && <span className="side-head-n num">{chats.length}</span>}
+          <span className="side-head-r">
+            {sessions.length > 0 && <span className="side-head-n num">{sessions.length}</span>}
+          </span>
         </div>
-        {chats.length === 0 ? (
+        {sessions.length > 0 && <ChatSearch />}
+        {sessions.length === 0 ? (
           <button type="button" className="side-empty" onClick={() => setUi({ view: 'home' })}>
             No chats yet. Add the connector in claude.ai to start one.
           </button>
+        ) : groups.total === 0 ? (
+          <div className="side-none">No chats match “{ui.chatSearch.trim()}”.</div>
         ) : (
-          <ul className="chat-list" role="list">
-            <AnimatePresence initial={false}>
-              {chats.map((c) => (
-                <motion.li key={c.id} layout="position" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
-                  <ChatRow c={c} on={ui.view === 'chat' && ui.chatId === c.id} busy={running.has(c.id)} waiting={waiting.get(c.id) ?? 0} multi={multi} />
-                </motion.li>
-              ))}
-            </AnimatePresence>
-          </ul>
+          <div className="chat-scroll">
+            <ul className="chat-list" role="list">
+              <AnimatePresence initial={false}>{groups.live.map(row)}</AnimatePresence>
+            </ul>
+            {groups.earlier.length > 0 && (
+              <div className="side-earlier">
+                <div className="side-sub">Earlier</div>
+                {groups.earlier.map((g) => (
+                  <div key={g.label}>
+                    <div className="side-sub2">{g.label}</div>
+                    <ul className="chat-list" role="list">
+                      <AnimatePresence initial={false}>{g.items.map(row)}</AnimatePresence>
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -155,22 +192,79 @@ export function Sidebar() {
   );
 }
 
-function ChatRow({ c, on, busy, waiting, multi }: { c: ChatSession; on: boolean; busy: boolean; waiting: number; multi: boolean }) {
-  const now = useNow();
+function ChatSearch() {
+  const v = useStore((s) => s.ui.chatSearch);
   return (
-    <button type="button" className="chat-row" data-on={on || undefined} aria-current={on ? 'page' : undefined} onClick={() => openChat(c.id)}>
-      {on && <motion.span layoutId="side-hl" className="nav-active" transition={spring} />}
-      <span className="chat-dot" data-busy={busy || undefined} data-fresh={now - c.lastSeenAt < 5 * 60_000 || undefined} aria-label={busy ? 'Working' : undefined} />
-      <span className="chat-main">
-        <span className="chat-label">{c.label}</span>
-        {multi && !c.label.startsWith(c.accountLabel) && <span className="acct-chip">{c.accountLabel}</span>}
-      </span>
-      {waiting > 0 ? (
-        <span className="chat-wait num" aria-label={`${waiting} waiting for approval`}>{waiting}</span>
+    <div className="chat-search">
+      <Search size={13} className="chat-search-icon" aria-hidden />
+      <input
+        id="chat-search"
+        className="chat-search-input"
+        placeholder="Search chats"
+        value={v}
+        aria-label="Search chats by title or message"
+        onChange={(e) => setUi({ chatSearch: e.target.value })}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation();
+            setUi({ chatSearch: '' });
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      {v ? (
+        <button type="button" className="chat-search-x" aria-label="Clear search" onClick={() => setUi({ chatSearch: '' })}><X size={12} /></button>
       ) : (
-        <span className="chat-time num">{relTime(c.lastSeenAt, now).replace(' ago', '')}</span>
+        <span className="chat-search-kbd"><Kbd>{modKey}</Kbd><Kbd>F</Kbd></span>
       )}
-    </button>
+    </div>
+  );
+}
+
+function ChatRow({ c, on, busy, waiting, multi, last }: { c: ChatSession; on: boolean; busy: boolean; waiting: number; multi: boolean; last?: ChatMessage }) {
+  const now = useNow();
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const preview = last ? `${last.role === 'user' ? 'You: ' : ''}${last.text.split('\n').find((l) => l.trim())?.replace(/^[#>*\-\s`]+/, '') ?? ''}` : c.live ? 'No messages yet' : `${c.calls} tool calls`;
+  return (
+    <div className="chat-row-wrap" data-on={on || undefined} onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
+      <button type="button" className="chat-row" data-on={on || undefined} data-live={c.live || undefined} aria-current={on ? 'page' : undefined} onClick={() => openChat(c.id)}>
+        {on && <motion.span layoutId="side-hl" className="nav-active" transition={spring} />}
+        <span className="chat-dot" data-busy={busy || undefined} data-fresh={(c.live && now - c.lastSeenAt < 5 * 60_000) || undefined} data-saved={!c.live || undefined} aria-label={busy ? 'Working' : c.live ? 'Live' : 'Saved'} />
+        <span className="chat-main">
+          <span className="chat-line1">
+            {renaming ? (
+              <RenameInput chat={c} onDone={() => setRenaming(false)} className="chat-rename" />
+            ) : (
+              <span className="chat-label">{chatName(c)}</span>
+            )}
+          </span>
+          <span className="chat-preview">
+            {multi && !c.label.startsWith(c.accountLabel) && <span className="chat-acct">{c.accountLabel} · </span>}
+            {preview}
+          </span>
+        </span>
+        <span className="chat-side">
+          {waiting > 0 ? (
+            <span className="chat-wait num" aria-label={`${waiting} waiting for approval`}>{waiting}</span>
+          ) : (
+            <span className="chat-time num">{c.live ? relTime(c.lastSeenAt, now).replace(' ago', '') : new Date(c.lastSeenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          )}
+        </span>
+      </button>
+      <button
+        type="button"
+        className="chat-kebab"
+        aria-label={`Actions for ${chatName(c)}`}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.left, y: r.bottom + 4 });
+        }}
+      >
+        <Ellipsis size={14} />
+      </button>
+      <ChatMenu chat={c} at={menu} onClose={() => setMenu(null)} onRename={() => setRenaming(true)} />
+    </div>
   );
 }
 
@@ -389,7 +483,8 @@ export function ProcOutput({ p }: { p: ProcInfo }) {
 /** J/K chat switching helper for the global key handler. */
 export function stepChat(dir: 1 | -1) {
   const s = getState();
-  const chats = [...s.sessions].sort((a, b) => b.createdAt - a.createdAt);
+  // Same order as the sidebar: live chats first (newest), then saved (most recent).
+  const chats = [...s.sessions].sort((a, b) => Number(b.live) - Number(a.live) || (a.live ? b.createdAt - a.createdAt : b.lastSeenAt - a.lastSeenAt));
   if (!chats.length) return;
   const i = chats.findIndex((c) => c.id === s.ui.chatId);
   const n = chats[(i + dir + chats.length) % chats.length];

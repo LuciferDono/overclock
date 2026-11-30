@@ -10,7 +10,7 @@
 // continues the session (tests run, a background process streams, the plan advances, a task is
 // delegated), and other chats keep producing calls.
 import type {
-  ActivityEntry, Approval, ApprovalDecision, ChatSession, CoreEvent, Handoff, OverclockApi, Plan,
+  ActivityEntry, Approval, ApprovalDecision, ChatMessage, ChatSession, CoreEvent, Handoff, OverclockApi, Plan,
   ProcInfo, Project, ProjectInput, PublicAccount, PublicSettings, SettingsPatch, Snapshot, Status, Task, UserStep,
 } from '@core/types';
 
@@ -67,6 +67,7 @@ let settings: PublicSettings = {
   },
   apiWorkers: { enabled: true, hasApiKey: true, model: 'claude-sonnet-4-5', maxConcurrent: 2, budgetUsd: 10, spentUsd: 3.42 },
   appearance: { theme: (q.get('theme') as 'light' | 'dark') ?? 'dark', reduceMotion: 'system' },
+  transcript: 'compact',
   onboarded: scenario !== 'wizard',
 };
 
@@ -86,10 +87,18 @@ const S = {
   c2: { sessionId: 's2', sessionLabel: 'Work · Chat 2' },
   c3: { sessionId: 's3', sessionLabel: 'Chat 3' },
 };
+const Y = (h: number, m = 0) => {
+  const d = new Date(T - 86_400_000);
+  d.setHours(h, m, 0, 0);
+  return d.getTime();
+};
 let sessions: ChatSession[] = live ? [
-  { id: 's1', label: 'Chat 1', accountId: 'acc1', accountLabel: 'Personal', clientName: 'claude-ai', createdAt: ago(1900), lastSeenAt: ago(3), calls: 23, autoApprove: false },
-  { id: 's2', label: 'Work · Chat 2', accountId: 'acc2', accountLabel: 'Work', clientName: 'claude-ai', createdAt: ago(1500), lastSeenAt: ago(25), calls: 12, autoApprove: true },
-  { id: 's3', label: 'Chat 3', accountId: 'acc1', accountLabel: 'Personal', clientName: 'claude-ai', createdAt: ago(900), lastSeenAt: ago(640), calls: 5, autoApprove: false },
+  { id: 's1', label: 'Chat 1', title: 'Coupon-safe checkout totals', accountId: 'acc1', accountLabel: 'Personal', clientName: 'claude-ai', createdAt: ago(1900), lastSeenAt: ago(3), calls: 23, autoApprove: false, live: true, messageCount: 5 },
+  { id: 's2', label: 'Work · Chat 2', title: 'Checkout e2e test (T3)', accountId: 'acc2', accountLabel: 'Work', clientName: 'claude-ai', createdAt: ago(1500), lastSeenAt: ago(25), calls: 12, autoApprove: true, live: true, messageCount: 2 },
+  { id: 's3', label: 'Chat 3', accountId: 'acc1', accountLabel: 'Personal', clientName: 'claude-ai', createdAt: ago(900), lastSeenAt: ago(640), calls: 5, autoApprove: false, live: true, messageCount: 0 },
+  { id: 's4', label: 'Chat 1', title: 'Fix the flaky login test', accountId: 'acc1', accountLabel: 'Personal', clientName: 'claude-ai', createdAt: Y(16, 2), lastSeenAt: Y(16, 41), calls: 31, autoApprove: false, live: false, messageCount: 4 },
+  { id: 's5', label: 'Chat 2', title: 'Move env config to zod', accountId: 'acc1', accountLabel: 'Personal', clientName: 'claude-ai', createdAt: Y(10, 15), lastSeenAt: Y(10, 52), calls: 18, autoApprove: false, live: false, messageCount: 2 },
+  { id: 's6', label: 'Work · Chat 1', title: 'Billing API pagination', accountId: 'acc2', accountLabel: 'Work', clientName: 'claude-ai', createdAt: T - 86_400_000 * 4, lastSeenAt: T - 86_400_000 * 4 + 2_400_000, calls: 44, autoApprove: false, live: false, messageCount: 0 },
 ] : [];
 
 type EntryIn = Partial<ActivityEntry> & { tool: string; summary: string; at: number; dur?: number; s?: { sessionId: string; sessionLabel: string } };
@@ -152,6 +161,7 @@ const TSC_FAIL = "src/lib/cart.ts(42,7): error TS2322: Type 'string | undefined'
 
 let activity: ActivityEntry[] = live ? [
   // Turn 1: orientation (~31 min ago)
+  A({ tool: 'record_turn', summary: 'user', at: ago(1880), dur: 10 }),
   A({ tool: 'get_context', summary: 'atlas-web', at: ago(1870), dur: 30, input: '{}', output: 'Project atlas-web (local) at C:\\Users\\dev\\code\\atlas-web. Mode: ask. Related: design-tokens (read-only).' }),
   A({ tool: 'list_dir', summary: 'src/', at: ago(1862), dur: 22, input: '{"path":"src"}', output: 'components/\nlib/\nroutes/\nstyles/\nmain.tsx\nvite-env.d.ts' }),
   A({ tool: 'read_file', summary: 'src/routes/checkout.tsx', at: ago(1850), dur: 41, input: '{"path":"src/routes/checkout.tsx"}', output: "import { priceLine } from '../lib/cart';\nimport { formatMoney } from '../lib/money';\n\nconst TAX_RATE = 0.0825;\n…(214 lines)" }),
@@ -183,6 +193,63 @@ let activity: ActivityEntry[] = live ? [
   A({ s: S.c3, tool: 'write_file', summary: 'scripts/seed.ts', at: ago(700), dur: 30000, state: 'denied' }),
   A({ s: S.c3, tool: 'screenshot', summary: 'primary display', at: ago(650), dur: 640 }),
 ] : [];
+
+const M = (sessionId: string, role: ChatMessage['role'], at: number, text: string, kind: ChatMessage['kind'] = role === 'user' ? 'verbatim' : 'recap'): ChatMessage =>
+  ({ id: uid('m'), sessionId, role, text, at, kind });
+
+const REPLY_1 = `I read the cart and checkout code. Money is computed with plain floats in **three** places, and two of them can produce wrong totals:
+
+1. \`priceLine()\` lets a coupon discount exceed the subtotal when \`rate > 1\`.
+2. \`priceLine()\` never rounds the line total, so \`0.1 + 0.2\` style drift reaches the UI.
+3. \`OrderSummary\` computes tax on the unrounded subtotal.
+
+The smallest fix is one helper and two call sites:
+
+\`\`\`ts
+export const round2 = (n: number) => Math.round(n * 100) / 100;
+
+const discount = item.coupon ? Math.min(subtotal, subtotal * item.coupon.rate) : 0;
+return { ...line, total: round2(subtotal - discount) };
+\`\`\`
+
+| Where | Problem | Fix |
+|---|---|---|
+| \`cart.ts:41\` | discount > subtotal | clamp |
+| \`cart.ts:47\` | unrounded total | \`round2\` |
+| \`checkout.tsx:118\` | tax on raw subtotal | round first |
+
+I set a plan with these steps. Say the word and I will start with \`cart.ts\`; see the [rounding notes](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Math/round) for why \`Math.round\` is enough here.`;
+
+let messages: ChatMessage[] = live ? [
+  M('s1', 'user', ago(1880), 'Our checkout total is sometimes off by a cent when a coupon is applied. Can you find where money is computed and tell me what is wrong before changing anything?'),
+  M('s1', 'assistant', ago(1815), REPLY_1, 'exact'),
+  M('s1', 'user', ago(872), 'Go ahead and fix cart.ts. Run the typecheck after, and hand the e2e test to another chat so we can keep going.'),
+  M('s1', 'assistant', ago(790), 'Clamped the coupon discount and added round2 in cart.ts. Typecheck failed once on an optional currency, fixed it, now green. Delegated the e2e test as T3.'),
+  M('s1', 'user', ago(52), 'Now round the order summary too, and tell me when the tests pass. I will do the Stripe login in a minute.'),
+  ...(scenario === 'calm' ? [M('s1', 'assistant', ago(1), 'Rounded subtotal, tax and total in OrderSummary. Checkout unit tests pass (3/3). Waiting on your Stripe login for the webhook step.')] : []),
+  M('s2', 'user', ago(785), 'Pick up T3 from the board and write the checkout e2e test.'),
+  M('s2', 'assistant', ago(410), 'Claimed T3 and scaffolded tests/checkout.spec.ts with the SAVE10 coupon case. Running it against the dev server next.'),
+  M('s4', 'user', Y(16, 3), 'The login e2e test fails about one run in five on CI. Can you find out why?'),
+  M('s4', 'assistant', Y(16, 18), "It is a race, not a flaky backend. The test clicks **Sign in** before the CSRF token request resolves, so the first POST is rejected about 20% of the time.\n\n- The token fetch starts in a `useEffect`.\n- The button is enabled immediately.\n- CI machines are slower, so the window is wider there.\n\nI would disable the button until the token is loaded rather than adding a retry to the test.", 'exact'),
+  M('s4', 'user', Y(16, 20), 'Agreed, do that.'),
+  M('s4', 'assistant', Y(16, 40), "Done. `LoginForm` now keeps **Sign in** disabled until the token arrives, and the test waits on the enabled state:\n\n```ts\nawait expect(page.getByRole('button', { name: 'Sign in' })).toBeEnabled();\nawait page.getByRole('button', { name: 'Sign in' }).click();\n```\n\n50 consecutive local runs passed.", 'exact'),
+  M('s5', 'user', Y(10, 16), 'Replace our hand-rolled env parsing with a zod schema.'),
+  M('s5', 'assistant', Y(10, 51), 'Added src/env.ts with a zod schema for 14 variables, replaced 9 process.env reads, and made startup fail fast with a readable error.'),
+] : [];
+const savedActivity: Record<string, ActivityEntry[]> = {
+  s4: [
+    A({ s: { sessionId: 's4', sessionLabel: 'Chat 1' }, tool: 'search', summary: '"csrf" in src/**', at: Y(16, 5), dur: 300, output: 'src/auth/LoginForm.tsx:14:  const csrf = useCsrfToken();\nsrc/auth/useCsrfToken.ts:3:export function useCsrfToken() {' }),
+    A({ s: { sessionId: 's4', sessionLabel: 'Chat 1' }, tool: 'read_file', summary: 'src/auth/LoginForm.tsx', at: Y(16, 6), dur: 40 }),
+    A({ s: { sessionId: 's4', sessionLabel: 'Chat 1' }, tool: 'run_command', summary: 'npx playwright test login --repeat-each=20', at: Y(16, 9), dur: 61000, state: 'error', error: '4 failed, 16 passed', output: '  ✘ login › signs in (403 Forbidden: CSRF token missing)' }),
+    A({ s: { sessionId: 's4', sessionLabel: 'Chat 1' }, tool: 'edit_file', summary: 'src/auth/LoginForm.tsx', at: Y(16, 24), dur: 5000, stat: { added: 3, removed: 1 }, diff: "--- a/src/auth/LoginForm.tsx\n+++ b/src/auth/LoginForm.tsx\n@@ -30,3 +30,5 @@\n-  <Button type=\"submit\">Sign in</Button>\n+  <Button type=\"submit\" disabled={!csrf.ready}>\n+    Sign in\n+  </Button>" }),
+    A({ s: { sessionId: 's4', sessionLabel: 'Chat 1' }, tool: 'run_command', summary: 'npx playwright test login --repeat-each=50', at: Y(16, 30), dur: 140000, output: '  50 passed (2.3m)' }),
+  ],
+  s5: [
+    A({ s: { sessionId: 's5', sessionLabel: 'Chat 2' }, tool: 'find_files', summary: '**/*.ts containing process.env', at: Y(10, 18), dur: 200 }),
+    A({ s: { sessionId: 's5', sessionLabel: 'Chat 2' }, tool: 'write_file', summary: 'src/env.ts', at: Y(10, 30), dur: 4000, stat: { added: 38, removed: 0 } }),
+    A({ s: { sessionId: 's5', sessionLabel: 'Chat 2' }, tool: 'run_command', summary: 'npm run typecheck', at: Y(10, 44), dur: 9000 }),
+  ],
+};
 
 let approvals: Approval[] = [];
 if (live) {
@@ -311,7 +378,7 @@ const toast = (level: 'info' | 'success' | 'warn' | 'error', message: string) =>
 const mock: OverclockApi = {
   async snapshot(): Promise<Snapshot> {
     await wait(120);
-    return structuredClone({ status, settings: pub(), sessions, activity, approvals, steps, tasks, plan, handoff, processes, version: '0.1.0' });
+    return structuredClone({ status, settings: pub(), sessions, messages, activity, approvals, steps, tasks, plan, handoff, processes, version: '0.1.0' });
   },
   onEvent(cb) {
     listeners.add(cb);
@@ -330,7 +397,7 @@ const mock: OverclockApi = {
       // Pretend the user added the connector and Claude called in.
       setTimeout(() => {
         const acc = settings.accounts[0];
-        const s: ChatSession = { id: 's1', label: 'Chat 1', accountId: acc.id, accountLabel: acc.label, clientName: 'claude-ai', createdAt: now(), lastSeenAt: now(), calls: 1, autoApprove: false };
+        const s: ChatSession = { id: 's1', label: 'Chat 1', accountId: acc.id, accountLabel: acc.label, clientName: 'claude-ai', createdAt: now(), lastSeenAt: now(), calls: 1, autoApprove: false, live: true, messageCount: 0 };
         sessions = [s];
         send({ type: 'session', session: s });
         setStatus({ lastSeenAt: now() });
@@ -373,6 +440,36 @@ const mock: OverclockApi = {
     settings.accounts = settings.accounts.filter((a) => a.id !== id);
     send({ type: 'settings', settings: pub() });
     setStatus(connectorsFor(tunnelUp()));
+  },
+  async renameChat(id, title) {
+    sessions = sessions.map((c) => (c.id === id ? { ...c, title } : c));
+    const c = sessions.find((x) => x.id === id);
+    if (c) send({ type: 'session', session: c });
+  },
+  async deleteChat(id) {
+    const c = sessions.find((x) => x.id === id);
+    if (c?.live) throw new Error('Live chats cannot be deleted.');
+    sessions = sessions.filter((x) => x.id !== id);
+    messages = messages.filter((m) => m.sessionId !== id);
+    send({ type: 'session-removed', id });
+    toast('success', 'Chat deleted.');
+  },
+  async exportChat(id) {
+    await wait(300);
+    const c = sessions.find((x) => x.id === id);
+    return c ? `C:\\Users\\dev\\Documents\\${(c.title ?? c.label).replace(/[^\w]+/g, '-')}.md` : null;
+  },
+  async chatActivity(id) {
+    await wait(120);
+    return structuredClone(savedActivity[id] ?? []);
+  },
+  async importClaudeExport() {
+    await wait(600);
+    const ms = messages.filter((m) => m.sessionId === 's1').map((m) => (m.role === 'assistant' ? { ...m, kind: 'exact' as const } : m));
+    messages = [...messages.filter((m) => m.sessionId !== 's1'), ...ms];
+    send({ type: 'chat-messages', sessionId: 's1', messages: ms });
+    toast('success', 'Updated 1 chat with ' + ms.length + ' messages.');
+    return { conversations: 37, matched: 1, messages: ms.length };
   },
   async updateSettings(patch: SettingsPatch) {
     const { telegram, ...notifyRest } = patch.notify ?? {};
@@ -522,6 +619,9 @@ async function continueSession(allowed: boolean) {
   if (!allowed) {
     await call({ tool: 'read_file', summary: 'src/routes/checkout.tsx', ms: 300, result: { output: '…(214 lines)' } });
     await call({ tool: 'notify', summary: 'You denied the checkout edit. Want me to try a smaller change?', ms: 200 });
+    const reply = M('s1', 'assistant', now(), 'You declined the OrderSummary edit, so nothing changed. I can try a smaller change that only rounds the tax line.');
+    messages = [...messages, reply];
+    send({ type: 'message', message: reply });
     return;
   }
   const cmd = 'npm test -- checkout';
@@ -542,6 +642,10 @@ async function continueSession(allowed: boolean) {
   await call({ tool: 'delegate_task', summary: 'T8 Add a currency snapshot test for every locale', ms: 250 });
   await wait(1000);
   await call({ tool: 'notify', summary: 'Checkout totals are rounded end to end. Tests pass.', ms: 250 });
+  await wait(700);
+  const reply = M('s1', 'assistant', now(), 'Rounded subtotal, tax and total in OrderSummary. Checkout unit tests pass (3/3). Delegated a per-locale snapshot test as T8. The Stripe webhook step still needs your login.');
+  messages = [...messages, reply];
+  send({ type: 'message', message: reply });
 }
 
 function simulate() {

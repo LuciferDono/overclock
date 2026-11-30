@@ -53,7 +53,11 @@ function useGlobalKeys(wide: boolean) {
       if (!s.settings?.onboarded) return;
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.toLowerCase();
-      if (mod && k === 'k') {
+      if (mod && k === 'f') {
+        e.preventDefault();
+        if (s.ui.view === 'settings' || s.ui.view === 'projects') setUi({ view: s.ui.chatId ? 'chat' : 'home' });
+        requestAnimationFrame(() => document.getElementById('chat-search')?.focus());
+      } else if (mod && k === 'k') {
         e.preventDefault();
         // The approval sheet owns the keyboard while it is open.
         if (!document.querySelector('.approval')) setUi({ paletteOpen: !s.ui.paletteOpen });
@@ -108,7 +112,7 @@ export function App() {
         <Wizard />
       ) : (
         <div className="app" data-panel={panelShown && wide ? 'docked' : panelShown ? 'overlay' : undefined}>
-          <TopBar panelShown={panelShown} onTogglePanel={togglePanel} />
+          <TopBar />
           <Sidebar />
           <main className="main" id="main">
             <motion.div

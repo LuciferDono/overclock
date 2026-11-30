@@ -93,7 +93,9 @@ code,
 kbd,
 pre {
   font-family: var(--font-mono);
-  font-feature-settings: 'zero' 0, 'calt' 1;
+  /* No ligatures: commands, diffs and paths must show the exact characters. */
+  font-feature-settings: 'zero' 0, 'calt' 0, 'liga' 0;
+  font-variant-ligatures: none;
   font-size: 0.93em;
 }
 .num {

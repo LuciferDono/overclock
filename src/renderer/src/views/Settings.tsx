@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Bell, Bot, Check, Info, KeyRound, Link2, Monitor, Moon, Palette, Plus, Send, ShieldCheck, Sparkles, Sun, Timer, Wifi, X,
+  Bell, Bot, Check, Info, KeyRound, Link2, MessagesSquare, Monitor, Moon, Palette, Plus, Send, ShieldCheck, Sparkles, Sun, Timer, Wifi, X,
 } from 'lucide-react';
-import type { SettingsPatch, TunnelMode } from '@core/types';
+import type { SettingsPatch, TranscriptMode, TunnelMode } from '@core/types';
 import { act, useStore } from '../lib/store';
 import { usd } from '../lib/format';
 import { listItem, spring } from '../lib/motion';
 import { Badge, Button, CommitInput, CopyButton, Input, SecretInput, SegmentedControl, Switch } from '../ui/kit';
 import { AccountsList, ACCOUNTS_HINT } from './Accounts';
+import { ExportImport } from './ChatActions';
 
 const up = (patch: SettingsPatch) => act((a) => a.updateSettings(patch));
 
 const SECTIONS = [
   { id: 'connection', label: 'Connection', icon: Wifi },
+  { id: 'conversations', label: 'Conversations', icon: MessagesSquare },
   { id: 'approvals', label: 'Approvals', icon: Timer },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'api', label: 'API workers', icon: Bot },
@@ -68,6 +70,7 @@ export function SettingsView() {
         </nav>
         <div className="set-body">
           <ConnectionSection />
+          <ConversationsSection />
           <ApprovalsSection />
           <NotificationsSection />
           <ApiSection />
@@ -237,6 +240,35 @@ function CidrEditor({ cidrs, disabled }: { cidrs: string[]; disabled: boolean })
 }
 
 // ---- Approvals ---------------------------------------------------------------------
+const TRANSCRIPT_COPY: Record<TranscriptMode, string> = {
+  compact: 'Your messages, plus a short recap of each reply. Costs a few dozen tokens a turn.',
+  full: 'Claude copies every reply in full. Roughly doubles reply length, so you hit claude.ai limits sooner.',
+  off: 'Nothing is logged. Tool calls still show up; the conversation stays in claude.ai.',
+};
+
+function ConversationsSection() {
+  const t = useStore((s) => s.settings.transcript);
+  return (
+    <Section id="conversations" title="Conversations" desc="What Overclock keeps of each chat, next to its tool calls.">
+      <Row label="Transcript" stack>
+        <SegmentedControl
+          label="Transcript"
+          value={t}
+          onChange={(transcript) => up({ transcript })}
+          options={[{ value: 'compact', label: 'Compact (recommended)' }, { value: 'full', label: 'Full' }, { value: 'off', label: 'Off' }]}
+        />
+        <AnimatePresence mode="popLayout" initial={false}>
+          <motion.p key={t} className="set-explain" initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
+            {TRANSCRIPT_COPY[t]}
+          </motion.p>
+        </AnimatePresence>
+        <span className="set-inline-label">Applies to chats that connect after the change.</span>
+      </Row>
+      <ExportImport />
+    </Section>
+  );
+}
+
 function ApprovalsSection() {
   const t = useStore((s) => s.settings.approvalTimeoutSec);
   return (
