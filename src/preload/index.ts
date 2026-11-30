@@ -9,6 +9,7 @@ const methods = [
   'decideApproval', 'resolveStep', 'setSessionAutoApprove',
   'createTask', 'cancelTask', 'retryTask', 'startTaskInChat',
   'clearPlan', 'copyResumePrompt', 'stopProcess', 'processOutput', 'clearActivity',
+  'renameChat', 'deleteChat', 'exportChat', 'chatActivity', 'importClaudeExport',
   'telegramStartLink', 'testNotification', 'copyText', 'openExternal',
 ] as const;
 

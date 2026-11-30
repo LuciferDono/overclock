@@ -10,7 +10,7 @@ import { Notifier, type NotifyLevel } from './notify';
 import { ProcessManager } from './processes';
 import { McpHttp } from './server';
 import { Approvals, Board, Journal, Steps } from './state';
-import { fail, guardProject, SERVER_INSTRUCTIONS, TOOLS, type ApprovalRequest, type Platform, type ToolCtx, type ToolDef, type ToolHost, type ToolResult } from './tools';
+import { fail, guardProject, SERVER_INSTRUCTIONS, TOOLS, transcriptGuide, type ApprovalRequest, type Platform, type ToolCtx, type ToolDef, type ToolHost, type ToolResult } from './tools';
 import { Tunnel } from './tunnel';
 import type {
   Account,
@@ -70,6 +70,7 @@ function defaults(): Settings {
     },
     apiWorkers: { enabled: false, apiKey: '', model: DEFAULT_WORKER_MODEL, maxConcurrent: 2, budgetUsd: 5, spentUsd: 0 },
     appearance: { theme: 'dark', reduceMotion: 'system' },
+    transcript: 'compact',
     onboarded: false,
   };
 }
@@ -457,13 +458,17 @@ export class Overclock implements ToolHost {
   // ───────────────────────────── MCP sessions ─────────────────────────────
 
   private createMcpServer(getId: () => string | undefined): McpServer {
-    const server = new McpServer({ name: 'overclock', title: 'Overclock', version: this.opts.version }, { instructions: SERVER_INSTRUCTIONS });
+    // Recording wording follows the transcript setting at the time the chat connects.
+    const guide = transcriptGuide(this.cfg.transcript);
+    const instructions = guide ? SERVER_INSTRUCTIONS.replace('\n\n', `\n\n${guide.instruction}\n`) : SERVER_INSTRUCTIONS;
+    const server = new McpServer({ name: 'overclock', title: 'Overclock', version: this.opts.version }, { instructions });
     for (const def of TOOLS) {
+      if (def.name === 'record_turn' && !guide) continue;
       server.registerTool(
         def.name,
         {
           title: def.title,
-          description: def.description,
+          description: def.name === 'record_turn' && guide ? guide.description : def.description,
           inputSchema: def.input,
           annotations: { title: def.title, readOnlyHint: !!def.readOnly, destructiveHint: !!def.destructive, openWorldHint: false },
         },
@@ -587,12 +592,12 @@ export class Overclock implements ToolHost {
     }
   }
 
-  recordMessage(ctx: ToolCtx, role: 'user' | 'assistant', text: string, title?: string) {
+  recordMessage(ctx: ToolCtx, role: 'user' | 'assistant', text: string, title?: string, kind: 'verbatim' | 'recap' = 'verbatim') {
     if (!ctx.sessionId) return; // API workers have no conversation
     const s = this.sessions.get(ctx.sessionId);
     if (!s) return;
     if (title?.trim() && !s.title) s.title = title.trim().slice(0, 80);
-    this.chats.addMessage(ctx.sessionId, role, text);
+    this.chats.addMessage(ctx.sessionId, role, text, kind);
     s.messageCount = this.chats.get(ctx.sessionId)?.messageCount ?? s.messageCount;
     if (role === 'assistant' && this.cfg.notify.on.taskDone && this.cfg.notify.includeContent) {
       void this.alert(`${s.title ?? s.label}`, text.slice(0, 600), 'success');
@@ -607,6 +612,10 @@ export class Overclock implements ToolHost {
 
   deleteChat(id: string) {
     this.chats.delete(id);
+  }
+
+  importClaudeExport(conversations: unknown) {
+    return this.chats.importExport(conversations, new Set(TOOLS.map((t) => t.name)));
   }
 
   private pushActivity(e: ActivityEntry) {

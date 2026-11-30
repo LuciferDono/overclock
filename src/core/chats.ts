@@ -1,6 +1,6 @@
 import { readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import type { ActivityEntry, ChatMessage, ChatSession } from './types';
+import type { ActivityEntry, ChatMessage, ChatSession, ImportResult } from './types';
 import { Bus, readJson, uid, writeJson } from './util';
 
 const KEEP_CHATS = 200;
@@ -80,10 +80,10 @@ export class ChatStore {
     this.bus.emitEvent({ type: 'session', session: { ...s } });
   }
 
-  addMessage(sessionId: string, role: ChatMessage['role'], text: string): ChatMessage | null {
+  addMessage(sessionId: string, role: ChatMessage['role'], text: string, kind: ChatMessage['kind'] = 'verbatim'): ChatMessage | null {
     const c = this.chats.get(sessionId);
     if (!c) return null;
-    const m: ChatMessage = { id: uid(), sessionId, role, text, at: Date.now() };
+    const m: ChatMessage = { id: uid(), sessionId, role, text, at: Date.now(), kind };
     c.messages.push(m);
     if (c.messages.length > MSG_MAX) c.messages.splice(0, c.messages.length - MSG_MAX);
     c.session.messageCount = c.messages.length;
@@ -144,6 +144,45 @@ export class ChatStore {
     this.timers.clear();
   }
 
+  /**
+   * Fill chats with the real conversation from claude.ai's official data export.
+   * A chat matches the export conversation whose tool calls line up with the chat's own tool
+   * history (same tool names at the same times). Only matched chats change.
+   */
+  importExport(conversations: unknown, toolNames: Set<string>): ImportResult {
+    const list = Array.isArray(conversations) ? (conversations as ExportConversation[]) : [];
+    const result: ImportResult = { conversations: list.length, matched: 0, messages: 0 };
+    const parsed = list.map((c) => parseConversation(c, toolNames)).filter((c): c is ParsedConversation => !!c && c.messages.length > 0);
+    // Best pairs first, so a busy older chat cannot steal a newer chat's conversation.
+    const pairs: { chat: ChatFile; conv: ParsedConversation; score: number }[] = [];
+    for (const chat of this.chats.values()) {
+      if (!chat.activity.length && !chat.messages.length) continue;
+      for (const conv of parsed) {
+        const score = matchScore(chat, conv);
+        if (score >= 2) pairs.push({ chat, conv, score });
+      }
+    }
+    pairs.sort((a, b) => b.score - a.score);
+    const used = new Set<string>();
+    const done = new Set<string>();
+    for (const { chat, conv: best } of pairs) {
+      if (used.has(best.uuid) || done.has(chat.session.id)) continue;
+      done.add(chat.session.id);
+      used.add(best.uuid);
+      const sid = chat.session.id;
+      chat.messages = best.messages.map((m) => ({ id: uid(), sessionId: sid, role: m.role, text: m.text, at: m.at, kind: 'exact' as const }));
+      chat.session.messageCount = chat.messages.length;
+      if (best.name && !chat.session.title) chat.session.title = best.name.slice(0, 80);
+      this.save(sid);
+      this.bus.emitEvent({ type: 'session', session: { ...chat.session } });
+      this.bus.emitEvent({ type: 'chat-messages', sessionId: sid, messages: chat.messages.map((m) => ({ ...m })) });
+      result.matched++;
+      result.messages += chat.messages.length;
+    }
+    this.flush();
+    return result;
+  }
+
   toMarkdown(id: string): string {
     const c = this.chats.get(id);
     if (!c) throw new Error('Unknown chat.');
@@ -186,4 +225,80 @@ export class ChatStore {
       this.bus.emitEvent({ type: 'session-removed', id: old.session.id });
     }
   }
+}
+
+// ───────────────────────────── claude.ai export parsing ─────────────────────────────
+
+interface ExportBlock {
+  type?: string;
+  text?: string;
+  name?: string;
+}
+interface ExportMessage {
+  sender?: string;
+  text?: string;
+  created_at?: string;
+  content?: ExportBlock[];
+}
+interface ExportConversation {
+  uuid?: string;
+  name?: string;
+  created_at?: string;
+  chat_messages?: ExportMessage[];
+}
+interface ParsedConversation {
+  uuid: string;
+  name: string;
+  messages: { role: 'user' | 'assistant'; text: string; at: number }[];
+  /** Times of Overclock tool calls found in the conversation. */
+  toolTimes: number[];
+  start: number;
+  end: number;
+}
+
+/** Connector tools show up with their plain name or with a server prefix (e.g. "overclock:edit_file"). */
+function isOurTool(name: string | undefined, ours: Set<string>) {
+  if (!name) return false;
+  const bare = name.split(/[:./]/).pop() ?? name;
+  return ours.has(bare);
+}
+
+function parseConversation(c: ExportConversation, ours: Set<string>): ParsedConversation | null {
+  if (!c || typeof c !== 'object' || !Array.isArray(c.chat_messages)) return null;
+  const convAt = Date.parse(c.created_at ?? '') || 0;
+  const messages: ParsedConversation['messages'] = [];
+  const toolTimes: number[] = [];
+  for (const m of c.chat_messages) {
+    const at = Date.parse(m.created_at ?? '') || convAt;
+    const blocks = Array.isArray(m.content) ? m.content : [];
+    for (const b of blocks) if (b?.type === 'tool_use' && isOurTool(b.name, ours)) toolTimes.push(at);
+    const text = (blocks.length ? blocks.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n\n') : (m.text ?? '')).trim();
+    if (!text) continue;
+    messages.push({ role: m.sender === 'assistant' ? 'assistant' : 'user', text, at });
+  }
+  const times = messages.map((m) => m.at).filter(Boolean);
+  return {
+    uuid: c.uuid ?? uid(),
+    name: (c.name ?? '').trim(),
+    messages,
+    toolTimes,
+    start: times.length ? Math.min(...times) : convAt,
+    end: times.length ? Math.max(...times) : convAt,
+  };
+}
+
+/** Higher is better. Tool calls landing within the chat's lifetime count most. */
+function matchScore(chat: ChatFile, conv: ParsedConversation): number {
+  const slack = 10 * 60 * 1000;
+  const from = chat.session.createdAt - slack;
+  const to = chat.session.lastSeenAt + slack;
+  if (conv.end < from || conv.start > to) return 0;
+  let score = 1; // time overlap
+  // Each of our tool calls in the export that has a recorded call within 2 minutes.
+  for (const t of conv.toolTimes) if (t >= from && t <= to && chat.activity.some((a) => Math.abs(a.startedAt - t) < 120_000)) score += 2;
+  // Short user messages Claude logged verbatim.
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 200);
+  const logged = new Set(chat.messages.filter((m) => m.role === 'user' && m.kind === 'verbatim').map((m) => norm(m.text)));
+  for (const m of conv.messages) if (m.role === 'user' && logged.has(norm(m.text))) score += 3;
+  return score;
 }

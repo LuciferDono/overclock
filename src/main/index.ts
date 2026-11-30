@@ -1,5 +1,7 @@
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, safeStorage, screen, session, shell, Tray } from 'electron';
 import { existsSync } from 'node:fs';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import { unzipSync, strFromU8 } from 'fflate';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Overclock } from '../core/app';
@@ -43,6 +45,17 @@ async function findRg(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** conversations.json from the claude.ai export zip (or the JSON itself). */
+async function readExport(file: string): Promise<unknown> {
+  if ((await stat(file)).size > 1024 * 1024 * 1024) throw new Error('That file is larger than 1 GB.');
+  const buf = await readFile(file);
+  if (file.toLowerCase().endsWith('.json')) return JSON.parse(buf.toString('utf8'));
+  const files = unzipSync(new Uint8Array(buf), { filter: (f) => /(^|\/)conversations\.json$/i.test(f.name) });
+  const key = Object.keys(files)[0];
+  if (!key) throw new Error('No conversations.json in that zip. Choose the export zip from claude.ai.');
+  return JSON.parse(strFromU8(files[key]!));
 }
 
 const codec = {
@@ -199,6 +212,30 @@ function registerIpc() {
     stopProcess: (id) => core.processes.stop(id),
     processOutput: (id) => core.processes.output(id)?.text ?? '',
     clearActivity: () => core.clearActivity(),
+    renameChat: (id, title) => core.renameChat(id, title),
+    deleteChat: (id) => core.deleteChat(id),
+    chatActivity: (id) => core.chats.activity(id),
+    importClaudeExport: async () => {
+      const r = await dialog.showOpenDialog(win!, {
+        title: 'Choose your claude.ai data export',
+        properties: ['openFile'],
+        filters: [{ name: 'claude.ai export', extensions: ['zip', 'json'] }],
+      });
+      const file = r.filePaths[0];
+      if (r.canceled || !file) return null;
+      const res = core.importClaudeExport(await readExport(file));
+      core.toast(res.matched ? 'success' : 'info', res.matched ? `Updated ${res.matched} chat(s) with their real messages.` : `No chats matched (${res.conversations} conversations scanned).`);
+      return res;
+    },
+    exportChat: async (id) => {
+      const s = core.chats.get(id);
+      if (!s) throw new Error('Unknown chat.');
+      const safe = (s.title ?? s.label).replace(/[^a-zA-Z0-9 _.-]/g, '').trim() || 'chat';
+      const r = await dialog.showSaveDialog(win!, { title: 'Export chat', defaultPath: `${safe}.md`, filters: [{ name: 'Markdown', extensions: ['md'] }] });
+      if (r.canceled || !r.filePath) return null;
+      await writeFile(r.filePath, core.chats.toMarkdown(id), 'utf8');
+      return r.filePath;
+    },
     telegramStartLink: () => {
       const code = core.notifier.startLink();
       core.updateSettings({});

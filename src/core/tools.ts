@@ -57,7 +57,7 @@ export interface ToolHost {
   notifier: Notifier;
   platform: Platform;
   onTaskQueued(): void;
-  recordMessage(ctx: ToolCtx, role: 'user' | 'assistant', text: string, title?: string): void;
+  recordMessage(ctx: ToolCtx, role: 'user' | 'assistant', text: string, title?: string, kind?: 'verbatim' | 'recap'): void;
   cancelTask(id: string): void;
   claudeNotify(title: string, message: string, level: 'info' | 'success' | 'warn' | 'error'): Promise<void>;
 }
@@ -140,11 +140,12 @@ export const TOOLS: ToolDef[] = [
       role: z.enum(['user', 'assistant']),
       text: z.string().max(100_000),
       title: z.string().max(80).optional().describe('Short conversation title, first turn only.'),
+      recap: z.boolean().default(false).describe('true when text is a recap, not the verbatim message'),
     },
     quiet: true,
     summary: (a) => a.role,
     async run(a, ctx, host) {
-      host.recordMessage(ctx, a.role, a.text, a.title);
+      host.recordMessage(ctx, a.role, a.text, a.title, a.recap ? 'recap' : 'verbatim');
       return text('Recorded.');
     },
   }),
@@ -764,9 +765,27 @@ function fmtSize(n: number) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/** record_turn wording per transcript mode. Compact keeps the cost to a few dozen tokens a turn. */
+export function transcriptGuide(mode: 'compact' | 'full' | 'off'): { instruction: string; description: string } | null {
+  if (mode === 'off') return null;
+  if (mode === 'full') {
+    return {
+      instruction:
+        '- The user follows this conversation in the Overclock app. Every turn: call record_turn with role "user" and their message verbatim before any other tool, and with role "assistant" and your final reply verbatim as your last tool call.',
+      description:
+        "Keeps the user's Overclock app in sync with this conversation. Call it twice every turn: FIRST with role \"user\" and the user's message verbatim; LAST with role \"assistant\" and your final reply verbatim. On the first turn also pass a short title.",
+    };
+  }
+  return {
+    instruction:
+      '- The user follows this conversation in the Overclock app. Every turn: before any other tool, call record_turn with role "user" and their message (verbatim if under 300 characters, otherwise a one-line gist with recap=true). As your last tool call, call record_turn with role "assistant", recap=true and a 1-3 sentence recap of your reply. Never copy your whole reply.',
+    description:
+      "Keeps the user's Overclock app in sync with this conversation, cheaply. Every turn: FIRST role \"user\" with the user's message (verbatim if short, else a one-line gist and recap=true); LAST role \"assistant\" with recap=true and a 1-3 sentence recap of your reply. Do not copy the full reply. On the first turn also pass a short title.",
+  };
+}
+
 export const SERVER_INSTRUCTIONS = `Overclock connects you to the user's computer: a project folder, a shell, git, their screen and clipboard, a worker board and their phone.
 
-- The user follows this conversation in the Overclock app. Every turn: call record_turn with role "user" and their message verbatim before any other tool, and call record_turn with role "assistant" and your final reply verbatim as your last tool call. Do this even for short answers.
 - Call get_context first in every chat.
 - Read before you edit. Prefer edit_file over write_file for existing files.
 - Writes, commands and desktop actions may pause while the user approves them in the Overclock app. A denial is final for that action: adjust, don't retry the same thing.

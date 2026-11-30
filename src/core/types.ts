@@ -79,6 +79,7 @@ export interface Settings {
     spentUsd: number;
   };
   appearance: { theme: 'system' | 'light' | 'dark'; reduceMotion: 'system' | 'on' | 'off' };
+  transcript: TranscriptMode;
   onboarded: boolean;
 }
 
@@ -132,6 +133,25 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   text: string;
   at: number;
+  /**
+   * verbatim: Claude copied it in full. recap: Claude's short recap (compact mode).
+   * exact: the real text, imported from the user's official claude.ai data export.
+   */
+  kind: 'verbatim' | 'recap' | 'exact';
+}
+
+/**
+ * How Claude logs the conversation into Overclock.
+ * compact: your message verbatim when short, a 1-3 sentence recap of each reply (cheap).
+ * full: both verbatim (Claude writes every reply twice: costs usage).
+ * off: nothing is logged; import the claude.ai export to fill chats in.
+ */
+export type TranscriptMode = 'compact' | 'full' | 'off';
+
+export interface ImportResult {
+  conversations: number;
+  matched: number;
+  messages: number;
 }
 
 export type ActivityState = 'running' | 'ok' | 'error' | 'denied';
@@ -278,6 +298,8 @@ export type CoreEvent =
   | { type: 'session'; session: ChatSession }
   | { type: 'session-removed'; id: string }
   | { type: 'message'; message: ChatMessage }
+  /** All messages of one chat replaced (after importing the claude.ai export). */
+  | { type: 'chat-messages'; sessionId: string; messages: ChatMessage[] }
   | { type: 'activity'; entry: ActivityEntry }
   | { type: 'approval'; approval: Approval }
   | { type: 'step'; step: UserStep }
@@ -304,6 +326,7 @@ export interface SettingsPatch {
   };
   apiWorkers?: Partial<Omit<Settings['apiWorkers'], 'spentUsd'>>;
   appearance?: Partial<Settings['appearance']>;
+  transcript?: TranscriptMode;
   onboarded?: boolean;
 }
 
@@ -363,6 +386,11 @@ export interface OverclockApi {
   exportChat(id: string): Promise<string | null>;
   /** Tool-call history of a saved chat (live chats stream through events). */
   chatActivity(id: string): Promise<ActivityEntry[]>;
+  /**
+   * Pick the zip (or conversations.json) from claude.ai Settings → Privacy → Export data.
+   * Chats that used Overclock get their real messages; nothing else is imported. null if cancelled.
+   */
+  importClaudeExport(): Promise<ImportResult | null>;
 
   telegramStartLink(): Promise<string>;
   testNotification(): Promise<void>;

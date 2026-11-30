@@ -294,6 +294,36 @@ describe('MCP end to end', () => {
     expect(app.snapshot().sessions.some((s) => s.id === sid)).toBe(false);
   });
 
+  it('tells Claude to log compact recaps by default, and fills chats from the claude.ai export', async () => {
+    const c = await connect();
+    expect(c.getInstructions()).toMatch(/recap/);
+    const desc = (await c.listTools()).tools.find((t) => t.name === 'record_turn')!.description!;
+    expect(desc).toMatch(/Do not copy the full reply/);
+    const sid = (c as unknown as { _transport: { sessionId: string } })._transport.sessionId;
+    await c.callTool({ name: 'record_turn', arguments: { role: 'user', text: 'List the files' } });
+    await c.callTool({ name: 'list_dir', arguments: {} });
+    await c.callTool({ name: 'record_turn', arguments: { role: 'assistant', text: 'Listed the project root.', recap: true } });
+    const at = (dt: number) => new Date(Date.now() + dt).toISOString();
+    const exportJson = [
+      { uuid: 'other', name: 'Unrelated', created_at: at(-86_400_000), chat_messages: [{ sender: 'human', created_at: at(-86_400_000), content: [{ type: 'text', text: 'hi' }] }] },
+      {
+        uuid: 'conv-1',
+        name: 'Files in demo',
+        created_at: at(-5000),
+        chat_messages: [
+          { sender: 'human', created_at: at(-4000), content: [{ type: 'text', text: 'List the files' }] },
+          { sender: 'assistant', created_at: at(-3000), content: [{ type: 'tool_use', name: 'list_dir' }, { type: 'text', text: 'Here is the full listing:\n\n- src/\n- abandoned.txt' }] },
+        ],
+      },
+    ];
+    const r = app.importClaudeExport(exportJson);
+    expect(r).toMatchObject({ conversations: 2, matched: 1 });
+    const msgs = app.snapshot().messages.filter((m) => m.sessionId === sid);
+    expect(msgs.map((m) => m.kind)).toEqual(['exact', 'exact']);
+    expect(msgs[1]!.text).toContain('Here is the full listing');
+    await c.close();
+  });
+
   it('kill switch stops everything', async () => {
     await app.killSwitch();
     expect(app.status().server.state).toBe('off');
