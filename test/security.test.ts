@@ -122,3 +122,19 @@ describe('tools under attack', () => {
     expect(textOf(r)).toContain('Exit code 3');
   });
 });
+
+describe('client address per tunnel mode', async () => {
+  const { clientIp } = await import('../src/core/server');
+  const req = (headers: Record<string, string>) => ({ headers, socket: { remoteAddress: '127.0.0.1' } }) as never;
+  it('trusts CF-Connecting-IP only behind Cloudflare', () => {
+    expect(clientIp(req({ 'cf-connecting-ip': '160.79.104.9' }), 'quick').ip).toBe('160.79.104.9');
+    expect(clientIp(req({ 'cf-connecting-ip': '160.79.104.9', 'x-forwarded-for': '8.8.8.8' }), 'ngrok').ip).toBe('8.8.8.8');
+  });
+  it('uses the right-most X-Forwarded-For entry for ngrok and own proxies', () => {
+    expect(clientIp(req({ 'x-forwarded-for': '160.79.104.9, 8.8.8.8' }), 'ngrok').ip).toBe('8.8.8.8');
+    expect(clientIp(req({ 'x-forwarded-for': '160.79.104.9, 8.8.8.8' }), 'external').ip).toBe('8.8.8.8');
+  });
+  it('falls back to the socket for direct local connections', () => {
+    expect(clientIp(req({}), 'ngrok')).toEqual({ ip: '127.0.0.1', proxied: false });
+  });
+});

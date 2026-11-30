@@ -21,6 +21,8 @@ export interface HttpHooks {
   /** Account id owning this secret, or null. Must compare in constant time. */
   resolveAccount(secret: string): string | null;
   allowlist(): { enabled: boolean; cidrs: string[] };
+  /** Decides which forwarding header can be trusted for the caller's address. */
+  tunnelMode(): 'quick' | 'named' | 'ngrok' | 'external';
   /** Build the MCP server for a new chat session. `id` resolves once the session id is known. */
   createServer(getId: () => string | undefined, accountId: string): McpServer;
   onSessionStart(id: string, server: McpServer, accountId: string): void;
@@ -29,11 +31,22 @@ export interface HttpHooks {
   log(msg: string): void;
 }
 
-function clientIp(req: http.IncomingMessage) {
-  const cf = req.headers['cf-connecting-ip'];
-  if (typeof cf === 'string' && cf) return { ip: cf.trim(), proxied: true };
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff) return { ip: xff.split(',')[0]!.trim(), proxied: true };
+/**
+ * The caller's address, read only from the header the active tunnel itself sets.
+ * - Cloudflare (quick/named): CF-Connecting-IP. The edge overwrites any client-supplied value.
+ * - ngrok / your own proxy: the right-most X-Forwarded-For entry, which the proxy appends.
+ *   Earlier entries and CF-Connecting-IP are client-controlled there and ignored.
+ * No trusted header means a direct local connection.
+ */
+export function clientIp(req: http.IncomingMessage, mode: ReturnType<HttpHooks['tunnelMode']>) {
+  if (mode === 'quick' || mode === 'named') {
+    const cf = req.headers['cf-connecting-ip'];
+    if (typeof cf === 'string' && cf.trim()) return { ip: cf.trim(), proxied: true };
+  } else {
+    const xff = req.headers['x-forwarded-for'];
+    const last = (Array.isArray(xff) ? xff.join(',') : xff ?? '').split(',').map((s) => s.trim()).filter(Boolean).at(-1);
+    if (last) return { ip: last, proxied: true };
+  }
   return { ip: req.socket.remoteAddress ?? '', proxied: false };
 }
 
@@ -142,7 +155,7 @@ export class McpHttp {
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (url.pathname === '/healthz') return send(res, 200, { ok: true, app: 'overclock' });
 
-    const { ip, proxied } = clientIp(req);
+    const { ip, proxied } = clientIp(req, this.hooks.tunnelMode());
 
     // Network gate: requests through the tunnel must come from an allowlisted address.
     const allow = this.hooks.allowlist();

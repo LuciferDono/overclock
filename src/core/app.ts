@@ -155,6 +155,7 @@ export class Overclock implements ToolHost {
     this.http = new McpHttp({
       resolveAccount: (secret) => this.resolveAccount(secret),
       allowlist: () => this.cfg.ipAllowlist,
+      tunnelMode: () => this.cfg.tunnel.mode,
       createServer: (getId) => this.createMcpServer(getId),
       onSessionStart: (id, server, accountId) => this.sessionStarted(id, server, accountId),
       onSessionEnd: (id) => {

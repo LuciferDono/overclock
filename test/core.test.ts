@@ -108,9 +108,17 @@ describe('MCP end to end', () => {
   it('rejects a wrong secret and non-allowlisted tunnel traffic', async () => {
     const wrong = await fetch(`http://127.0.0.1:${app.status().server.port}/mcp/nope`, { method: 'POST', body: '{}' });
     expect(wrong.status).toBe(404);
-    const blocked = await fetch(base, { method: 'POST', headers: { 'cf-connecting-ip': '8.8.8.8', 'content-type': 'application/json' }, body: '{}' });
+    // Tests run in "external" mode: the proxy-appended (right-most) X-Forwarded-For entry counts.
+    const blocked = await fetch(base, { method: 'POST', headers: { 'x-forwarded-for': '8.8.8.8', 'content-type': 'application/json' }, body: '{}' });
     expect(blocked.status).toBe(403);
-    const c = await connect(base, { 'cf-connecting-ip': '160.79.104.9' });
+    // Spoofing: a forged CF-Connecting-IP or a forged first XFF entry must not help.
+    const spoofed = await fetch(base, {
+      method: 'POST',
+      headers: { 'cf-connecting-ip': '160.79.104.9', 'x-forwarded-for': '160.79.104.9, 8.8.8.8', 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(spoofed.status).toBe(403);
+    const c = await connect(base, { 'x-forwarded-for': '1.2.3.4, 160.79.104.9' });
     expect((await c.listTools()).tools.length).toBeGreaterThan(20);
     await c.close();
   });
