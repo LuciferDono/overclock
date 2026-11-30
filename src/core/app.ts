@@ -3,6 +3,7 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { backendFor, type Backend } from './backend';
+import { ChatStore } from './chats';
 import { describeApiError, DEFAULT_WORKER_MODEL, runApiTask } from './apiworker';
 import { ANTHROPIC_OUTBOUND_CIDRS, isValidCidr, newSecret, secretEquals } from './net';
 import { Notifier, type NotifyLevel } from './notify';
@@ -101,12 +102,13 @@ export class Overclock implements ToolHost {
   readonly journal: Journal;
   readonly notifier: Notifier;
   readonly platform: Platform;
+  readonly chats: ChatStore;
 
   private cfg: Settings;
   private http: McpHttp;
   private tunnel: Tunnel;
+  /** Live MCP sessions (subset of the saved chats). */
   private sessions = new Map<string, ChatSession>();
-  private sessionSeq = 0;
   private activityLog: ActivityEntry[] = [];
   private serverState: Status['server'];
   private lastSeenAt: number | null = null;
@@ -132,6 +134,7 @@ export class Overclock implements ToolHost {
     this.steps = new Steps(this.bus);
     this.board = new Board(this.bus, opts.dataDir);
     this.journal = new Journal(this.bus, opts.dataDir);
+    this.chats = new ChatStore(this.bus, opts.dataDir);
     this.journal.load(this.cfg.activeProjectId);
 
     this.notifier = new Notifier(
@@ -159,8 +162,10 @@ export class Overclock implements ToolHost {
       createServer: (getId) => this.createMcpServer(getId),
       onSessionStart: (id, server, accountId) => this.sessionStarted(id, server, accountId),
       onSessionEnd: (id) => {
+        const s = this.sessions.get(id);
         this.sessions.delete(id);
         this.chatAllowed.delete(id);
+        if (s) this.chats.upsertSession({ ...s, live: false, autoApprove: false });
       },
       onAuthorizedRequest: (id) => this.touch(id),
       log: (m) => this.log(m),
@@ -406,6 +411,7 @@ export class Overclock implements ToolHost {
     this.tunnel.stop();
     await this.http.stop();
     this.sessions.clear();
+    this.chats.markAllOffline();
     this.serverState = { state: 'off', port: this.cfg.port };
     this.emitStatus();
   }
@@ -423,6 +429,7 @@ export class Overclock implements ToolHost {
   }
 
   async dispose() {
+    this.chats.flush();
     this.notifier.stopPolling();
     for (const c of this.apiRunning.values()) c.abort();
     this.processes.stopAll();
@@ -478,7 +485,7 @@ export class Overclock implements ToolHost {
     const client = server.server.getClientVersion();
     const acc = this.cfg.accounts.find((a) => a.id === accountId);
     const accountLabel = acc?.label ?? 'Account';
-    const n = ++this.sessionSeq;
+    const n = ++this.chats.seq;
     const s: ChatSession = {
       id,
       label: this.cfg.accounts.length > 1 ? `${accountLabel} · Chat ${n}` : `Chat ${n}`,
@@ -489,9 +496,11 @@ export class Overclock implements ToolHost {
       lastSeenAt: Date.now(),
       calls: 0,
       autoApprove: false,
+      live: true,
+      messageCount: 0,
     };
     this.sessions.set(id, s);
-    this.bus.emitEvent({ type: 'session', session: { ...s } });
+    this.chats.upsertSession(s);
   }
 
   private touch(id: string | undefined) {
@@ -501,7 +510,7 @@ export class Overclock implements ToolHost {
     if (s) {
       this.accountSeen.set(s.accountId, this.lastSeenAt);
       s.lastSeenAt = this.lastSeenAt;
-      this.bus.emitEvent({ type: 'session', session: { ...s } });
+      this.chats.upsertSession(s);
     }
     if (first) {
       this.toast('success', 'Claude connected.');
@@ -518,11 +527,16 @@ export class Overclock implements ToolHost {
     else ['write', 'exec', 'desktop'].forEach((k) => set.add(k));
     this.chatAllowed.set(id, set);
     s.autoApprove = set.size > 0;
-    this.bus.emitEvent({ type: 'session', session: { ...s } });
+    this.chats.upsertSession(s);
   }
 
   async callTool(def: ToolDef, args: Record<string, unknown>, ctx: ToolCtx): Promise<ToolResult> {
     if (this.killed) return fail('Overclock is stopped (kill switch).');
+    if (def.quiet) {
+      const parsed = z.object(def.input).safeParse(args);
+      if (!parsed.success) return fail(`Invalid input: ${parsed.error.message}`);
+      return def.run(parsed.data as never, ctx, this).catch((e: Error) => fail(e.message));
+    }
     const blocked = guardProject(def.name, this);
     if (blocked) return fail(blocked);
     // Validate and apply defaults here too, so every entry point gets the same checked input.
@@ -573,6 +587,28 @@ export class Overclock implements ToolHost {
     }
   }
 
+  recordMessage(ctx: ToolCtx, role: 'user' | 'assistant', text: string, title?: string) {
+    if (!ctx.sessionId) return; // API workers have no conversation
+    const s = this.sessions.get(ctx.sessionId);
+    if (!s) return;
+    if (title?.trim() && !s.title) s.title = title.trim().slice(0, 80);
+    this.chats.addMessage(ctx.sessionId, role, text);
+    s.messageCount = this.chats.get(ctx.sessionId)?.messageCount ?? s.messageCount;
+    if (role === 'assistant' && this.cfg.notify.on.taskDone && this.cfg.notify.includeContent) {
+      void this.alert(`${s.title ?? s.label}`, text.slice(0, 600), 'success');
+    }
+  }
+
+  renameChat(id: string, title: string) {
+    const live = this.sessions.get(id);
+    if (live) live.title = title.trim().slice(0, 80) || undefined;
+    this.chats.rename(id, title);
+  }
+
+  deleteChat(id: string) {
+    this.chats.delete(id);
+  }
+
   private pushActivity(e: ActivityEntry) {
     const i = this.activityLog.findIndex((x) => x.id === e.id);
     if (i >= 0) this.activityLog[i] = e;
@@ -580,6 +616,7 @@ export class Overclock implements ToolHost {
       this.activityLog.push(e);
       if (this.activityLog.length > ACTIVITY_MAX) this.activityLog.shift();
     }
+    this.chats.recordActivity(e);
     this.bus.emitEvent({ type: 'activity', entry: { ...e } });
   }
 
@@ -755,7 +792,8 @@ export class Overclock implements ToolHost {
     return {
       status: this.status(),
       settings: this.publicSettings(),
-      sessions: [...this.sessions.values()].map((s) => ({ ...s })),
+      sessions: this.chats.sessions(),
+      messages: this.chats.messages(),
       activity: this.activityLog.map((e) => ({ ...e })),
       approvals: this.approvalsQ.list(),
       steps: this.steps.list(),

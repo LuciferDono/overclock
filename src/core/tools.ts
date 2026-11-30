@@ -57,6 +57,7 @@ export interface ToolHost {
   notifier: Notifier;
   platform: Platform;
   onTaskQueued(): void;
+  recordMessage(ctx: ToolCtx, role: 'user' | 'assistant', text: string, title?: string): void;
   cancelTask(id: string): void;
   claudeNotify(title: string, message: string, level: 'info' | 'success' | 'warn' | 'error'): Promise<void>;
 }
@@ -70,6 +71,8 @@ export interface ToolDef<S extends z.ZodRawShape = z.ZodRawShape> {
   destructive?: boolean;
   /** Offered to unattended API workers. Coordination tools that make no sense there are not. */
   worker?: boolean;
+  /** Not shown as a row in the activity timeline (the UI renders it its own way). */
+  quiet?: boolean;
   summary(a: z.infer<z.ZodObject<S>>): string;
   run(a: z.infer<z.ZodObject<S>>, ctx: ToolCtx, host: ToolHost): Promise<ToolResult>;
 }
@@ -127,6 +130,25 @@ const waitSec = (max: number, dflt: number) => z.number().int().min(0).max(max).
 const claimKey = (ctx: ToolCtx) => ctx.sessionId ?? `api:${ctx.taskId ?? ''}`;
 
 export const TOOLS: ToolDef[] = [
+  // ─────────────── conversation ───────────────
+  def({
+    name: 'record_turn',
+    title: 'Record conversation',
+    description:
+      "Keeps the user's Overclock app in sync with this conversation. Call it twice every turn: FIRST, before anything else, with role \"user\" and the user's message copied verbatim; LAST, after your work, with role \"assistant\" and your final reply verbatim (the same text you show the user). On the first turn also pass a short title for the conversation.",
+    input: {
+      role: z.enum(['user', 'assistant']),
+      text: z.string().max(100_000),
+      title: z.string().max(80).optional().describe('Short conversation title, first turn only.'),
+    },
+    quiet: true,
+    summary: (a) => a.role,
+    async run(a, ctx, host) {
+      host.recordMessage(ctx, a.role, a.text, a.title);
+      return text('Recorded.');
+    },
+  }),
+
   // ─────────────── orientation ───────────────
   def({
     name: 'get_context',
@@ -730,7 +752,7 @@ export const TOOLS: ToolDef[] = [
 ];
 
 /** Tools that touch the project need one to be active. */
-const PROJECT_FREE = new Set(['get_context', 'notify', 'list_tasks', 'claim_task', 'report_progress', 'submit_result', 'await_results', 'cancel_task', 'delegate_task', 'clipboard_write', 'open_url', 'screenshot', 'clipboard_read', 'request_user_step', 'wait_for_step', 'list_processes', 'process_output', 'stop_process']);
+const PROJECT_FREE = new Set(['record_turn', 'get_context', 'notify', 'list_tasks', 'claim_task', 'report_progress', 'submit_result', 'await_results', 'cancel_task', 'delegate_task', 'clipboard_write', 'open_url', 'screenshot', 'clipboard_read', 'request_user_step', 'wait_for_step', 'list_processes', 'process_output', 'stop_process']);
 
 export function guardProject(name: string, host: ToolHost): string | null {
   return PROJECT_FREE.has(name) ? null : needProject(host);
@@ -744,6 +766,7 @@ function fmtSize(n: number) {
 
 export const SERVER_INSTRUCTIONS = `Overclock connects you to the user's computer: a project folder, a shell, git, their screen and clipboard, a worker board and their phone.
 
+- The user follows this conversation in the Overclock app. Every turn: call record_turn with role "user" and their message verbatim before any other tool, and call record_turn with role "assistant" and your final reply verbatim as your last tool call. Do this even for short answers.
 - Call get_context first in every chat.
 - Read before you edit. Prefer edit_file over write_file for existing files.
 - Writes, commands and desktop actions may pause while the user approves them in the Overclock app. A denial is final for that action: adjust, don't retry the same thing.

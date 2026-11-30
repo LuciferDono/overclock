@@ -117,6 +117,21 @@ export interface ChatSession {
   calls: number;
   /** Session-wide approval override ("allow everything in this chat"). */
   autoApprove: boolean;
+  /** Conversation title Claude set with record_turn (shown instead of the label when present). */
+  title?: string;
+  /** Connected right now. Saved chats from earlier runs are false. */
+  live: boolean;
+  /** Messages recorded in this chat. */
+  messageCount: number;
+}
+
+/** One message of the conversation, recorded by Claude through record_turn. */
+export interface ChatMessage {
+  id: string;
+  sessionId: string;
+  role: 'user' | 'assistant';
+  text: string;
+  at: number;
 }
 
 export type ActivityState = 'running' | 'ok' | 'error' | 'denied';
@@ -241,7 +256,10 @@ export interface ProcInfo {
 export interface Snapshot {
   status: Status;
   settings: PublicSettings;
+  /** Live chats first, then saved chats, newest first. */
   sessions: ChatSession[];
+  /** Recorded messages of all chats in `sessions` (each chat capped). */
+  messages: ChatMessage[];
   activity: ActivityEntry[];
   approvals: Approval[];
   steps: UserStep[];
@@ -258,6 +276,8 @@ export type CoreEvent =
   | { type: 'status'; status: Status }
   | { type: 'settings'; settings: PublicSettings }
   | { type: 'session'; session: ChatSession }
+  | { type: 'session-removed'; id: string }
+  | { type: 'message'; message: ChatMessage }
   | { type: 'activity'; entry: ActivityEntry }
   | { type: 'approval'; approval: Approval }
   | { type: 'step'; step: UserStep }
@@ -335,6 +355,14 @@ export interface OverclockApi {
   stopProcess(id: string): Promise<void>;
   processOutput(id: string): Promise<string>;
   clearActivity(): Promise<void>;
+
+  renameChat(id: string, title: string): Promise<void>;
+  /** Deletes a saved chat with its messages and tool history. Live chats cannot be deleted. */
+  deleteChat(id: string): Promise<void>;
+  /** Saves the chat (messages and tool calls) as Markdown via a save dialog. Returns the path or null. */
+  exportChat(id: string): Promise<string | null>;
+  /** Tool-call history of a saved chat (live chats stream through events). */
+  chatActivity(id: string): Promise<ActivityEntry[]>;
 
   telegramStartLink(): Promise<string>;
   testNotification(): Promise<void>;

@@ -264,6 +264,36 @@ describe('MCP end to end', () => {
     await expect(app.removeAccount(app.settings().accounts[0]!.id)).rejects.toThrow(/at least one/);
   });
 
+  it('records the conversation and keeps it after the chat disconnects', async () => {
+    const c = await connect();
+    const sid = (c as unknown as { _transport: { sessionId: string } })._transport.sessionId;
+    await c.callTool({ name: 'record_turn', arguments: { role: 'user', text: 'Fix the greeting', title: 'Greeting fix' } });
+    await c.callTool({ name: 'get_context', arguments: {} });
+    await c.callTool({ name: 'record_turn', arguments: { role: 'assistant', text: 'Done: greeting now says hello.' } });
+    const snap = app.snapshot();
+    const chat = snap.sessions.find((s) => s.id === sid)!;
+    expect(chat.title).toBe('Greeting fix');
+    expect(chat.messageCount).toBe(2);
+    expect(snap.messages.filter((m) => m.sessionId === sid).map((m) => m.role)).toEqual(['user', 'assistant']);
+    // record_turn is not a timeline row; real tool calls are kept with the chat
+    expect(app.chats.activity(sid).some((a) => a.tool === 'record_turn')).toBe(false);
+    expect(app.chats.activity(sid).some((a) => a.tool === 'get_context')).toBe(true);
+    await (c as unknown as { _transport: { terminateSession(): Promise<void> } })._transport.terminateSession();
+    await c.close();
+    await new Promise((r) => setTimeout(r, 100));
+    const saved = app.snapshot().sessions.find((s) => s.id === sid)!;
+    expect(saved.live).toBe(false);
+    expect(app.chats.toMarkdown(sid)).toContain('Done: greeting now says hello.');
+    app.chats.flush();
+    // A fresh store over the same data dir sees the saved chat.
+    const { ChatStore } = await import('../src/core/chats');
+    const { Bus } = await import('../src/core/util');
+    const again = new ChatStore(new Bus(), data);
+    expect(again.messages().filter((m) => m.sessionId === sid)).toHaveLength(2);
+    app.deleteChat(sid);
+    expect(app.snapshot().sessions.some((s) => s.id === sid)).toBe(false);
+  });
+
   it('kill switch stops everything', async () => {
     await app.killSwitch();
     expect(app.status().server.state).toBe('off');
